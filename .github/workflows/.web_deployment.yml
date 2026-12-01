@@ -68,7 +68,7 @@ jobs:
     steps:
       # === OPENTOFU STEPS ===
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         
       - name: Set up OpenTofu
         uses: opentofu/setup-opentofu@v2
@@ -144,7 +144,7 @@ jobs:
           
       # Upload tofu output as artifact  
       - name: Upload OpenTofu output artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tofu-config-${{ inputs.environment }}
           path: ${{ inputs.working_dir }}/output.json
@@ -163,12 +163,12 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python_version }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           registry-url: 'https://registry.npmjs.org/'
           
@@ -212,7 +212,7 @@ jobs:
           
       # Upload release package as artifact
       - name: Upload Release package artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: release-package-${{ inputs.environment }}
           path: release.zip

@@ -31,8 +31,9 @@ module.exports ={
       // and its ESM-only transitive dep `cookie-es` (used by RR for
       // cookie parsing) must both be transpiled to CJS, otherwise
       // the Jest runtime hits `SyntaxError: Unexpected token 'export'`
-      // the first time a test touches the router.
-      "/node_modules/(?!(react-router|cookie-es|module-to-transform)/)"
+      // the first time a test touches the router. React Router 8.5 added
+      // another ESM-only dep, `@remix-run/route-pattern` (route matcher).
+      "/node_modules/(?!(react-router|cookie-es|@remix-run/route-pattern|module-to-transform)/)"
     ],
     setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
     moduleDirectories: ['node_modules', 'src'],

@@ -41,7 +41,7 @@ jobs:
     steps:
       # === OPENTOFU STEPS ===
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         
       - name: Set up OpenTofu
         uses: opentofu/setup-opentofu@v2
@@ -119,7 +119,7 @@ jobs:
           
       # Upload tofu output as artifact  
       - name: Upload OpenTofu output artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tofu-config-${{ inputs.environment }}
           path: ${{ inputs.working_dir }}/output.json

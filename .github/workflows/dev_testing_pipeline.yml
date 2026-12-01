@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up OpenTofu
         uses: opentofu/setup-opentofu@v2
@@ -85,7 +85,7 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       
       # Initialize CodeQL analysis
       - name: Initialize CodeQL
@@ -117,7 +117,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # Persist Alpine's downloaded .apk files (gcc, musl-dev, linux-headers
       # below) between runs so every PR is not re-fetching the wheel-build
@@ -127,7 +127,7 @@ jobs:
       # the cache instead of serving stale packages.
       - name: Cache Alpine packages
         id: cache-apk
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /var/cache/apk
           key: ${{ env.IMAGE_TAG }}-apk-${{ hashFiles('/etc/alpine-release') }}
@@ -143,7 +143,7 @@ jobs:
       # uv only re-fetches what is actually new.
       - name: Cache uv
         id: cache-uv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/uv
           key: ${{ env.IMAGE_TAG }}-py${{ env.PYTHON_VERSION }}-uv-${{ hashFiles('backend/requirements.txt') }}
@@ -196,7 +196,7 @@ jobs:
       # Upload test coverage report as an artifact
       - name: Upload test coverage
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-coverage
           path: backend/htmlcov
@@ -205,7 +205,7 @@ jobs:
       # Upload coverage XML for potential integration with Codecov or other tools
       - name: Upload coverage XML
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-coverage-xml
           path: backend/coverage.xml
@@ -224,7 +224,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # Persist Alpine's downloaded .apk files (python3, make, g++, git,
       # bash below) between runs. Requires `--no-cache` to be dropped
@@ -233,7 +233,7 @@ jobs:
       # bump invalidates the cache instead of serving stale binaries.
       - name: Cache Alpine packages
         id: cache-apk
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /var/cache/apk
           key: ${{ env.IMAGE_TAG }}-apk-${{ hashFiles('/etc/alpine-release') }}
@@ -248,7 +248,7 @@ jobs:
       # bumps.
       - name: Cache npm
         id: cache-npm
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ env.IMAGE_TAG }}-node${{ env.NODE_VERSION }}-npm-${{ hashFiles('frontend/package-lock.json') }}
@@ -309,7 +309,7 @@ jobs:
       # Upload test coverage report as an artifact
       - name: Upload test coverage
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: jest-coverage
           path: frontend/coverage/lcov-report
@@ -326,7 +326,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # Set up Node.js directly on the runner. The built-in `cache: npm`
       # + `cache-dependency-path: frontend/package-lock.json` lets the
@@ -335,7 +335,7 @@ jobs:
       # + the Node version, so a base or runtime bump invalidates
       # correctly without any extra wiring here.
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org/'
@@ -353,7 +353,7 @@ jobs:
       # Cache uv step below for the uv-specific cache, and the Install
       # backend dependencies step for the uv install command.
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -366,7 +366,7 @@ jobs:
       # a brand-new branch, so uv only re-fetches what is actually new.
       - name: Cache uv
         id: cache-uv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/uv
           key: ubuntu-py${{ env.PYTHON_VERSION }}-uv-${{ hashFiles('backend/requirements.txt') }}
@@ -471,7 +471,7 @@ jobs:
       # Upload Cypress screenshots on failure
       - name: Upload screenshots if tests fail
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: cypress-screenshots
           path: frontend/cypress/screenshots
@@ -480,7 +480,7 @@ jobs:
       # Upload Cypress videos
       - name: Upload test videos
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: cypress-videos
           path: frontend/cypress/videos
@@ -489,7 +489,7 @@ jobs:
       # Upload flattened coverage reports
       - name: Upload E2E coverage reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-coverage-report
           path: frontend/coverage/lcov-report
