@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Card, Table, Badge, Row, Col, Form, InputGroup, Button, Alert } from 'react-bootstrap';
 import { useMsal } from '@azure/msal-react';
-import ReactApexChart from 'react-apexcharts'; // Add this import
+import EChart from '@/components/EChart';
 import { 
   getWorldlineStatus, 
   getWorldlineHistory, 
@@ -19,11 +19,12 @@ import {
   divergenceReadingsCsvFilename
 } from '@/utils/divergenceReadingsCsv';
 import { useAbortController } from '@/utils/useAbortController';
-// Issue #155: ApexCharts consumes the tooltip HTML string below and
-// writes it straight into the DOM, bypassing React's auto-escaping.
-// Escape every experiment field here so a stored XSS on any of the
-// fields the backend never sanitizes stays as text.
+// Issue #155: ECharts writes the tooltip HTML string below straight into
+// the DOM, bypassing React's auto-escaping. Escape every experiment field
+// here so a stored XSS on any of the fields the backend never sanitizes
+// stays as text.
 import { escapeHtml } from '@/utils/htmlEscape';
+import './WorldlineMonitor.css';
 
 // Helper function to get status color
 const getStatusColor = (status) => {
@@ -263,11 +264,11 @@ const WorldlineMonitor = () => {
     applyFilters();
   }, [filters, readings]);
 
-  // Create memoized chart options and series
-  const { chartOptions, chartSeries } = useMemo(() => {
+  // Create the memoized chart option
+  const chartOption = useMemo(() => {
     // Only compute when worldlineHistory or readings change
     if (!worldlineHistory.length) {
-      return { chartOptions: {}, chartSeries: [] };
+      return {};
     }
     
     // Extract data for chart
@@ -292,187 +293,138 @@ const WorldlineMonitor = () => {
       return colorMap[status] || '#6c757d'; // secondary as default
     };
     
-    // Prepare divergence annotations - horizontal lines for known readings
-    const annotations = {
-      yaxis: readings.map(reading => {
-        const value = parseFloat(formatDivergenceReading(reading));
-        // Get the proper color based on status
-        const color = getBootstrapColor(reading.status);
-        
-        return {
-          y: value,
-          borderColor: color,
-          strokeDashArray: 5,     // Dotted line style
-          borderWidth: 2,         // Make lines more visible
-          opacity: 0.9,           // Increase opacity for visibility
-          width: '100%',          // Ensure line spans full chart width
-          label: {
-            borderColor: color,
-            style: {
-              color: '#fff',
-              background: `${color}80`, // 50% transparent using hex alpha
-              padding: {
-                left: 5,
-                right: 5,
-                top: 0,
-                bottom: 0
-              },
-              fontSize: '11px',
-              fontWeight: 'bold',
-              opacity: 0.7       // Make label more visible but still transparent
-            },
-            text: reading.status,  // Just show the status name
-            position: 'left',
-            offsetX: 10,
-            offsetY: 0
-          }
-        };
-      })
-    };
-
-    // Chart options
-    const options = {
-      chart: {
-        id: 'worldline-chart',
-        toolbar: {
-          show: true,
-          tools: {
-            download: true,
-            selection: true,
-            zoom: true,
-            zoomin: true,
-            zoomout: true,
-            pan: true,
-            reset: true
-          },
-        },
-        animations: {
-          enabled: true,
-          easing: 'easeinout',
-          speed: 800,
-          dynamicAnimation: {
-            enabled: true,
-            speed: 350
-          }
-        }
-      },
-      stroke: {
-        curve: 'smooth',
-        width: 3
-      },
-      colors: ['#3366ff'],
-      markers: {
-        size: 6,
-        colors: ['#3366ff'],
-        strokeWidth: 2,
-        strokeColors: '#fff',
-        hover: {
-          size: 8,
-        }
-      },
-      xaxis: {
-        categories: labels,
-        labels: {
-          rotate: 0
-        }
-      },
-      yaxis: {
-        title: {
-          text: 'Worldline Value'
-        },
-        decimalsInFloat: 6,
-        forceNiceScale: false,
-        min: Math.floor(Math.min(...worldlineValues, ...readings.map(r => parseFloat(formatDivergenceReading(r)))) * 10) / 10,
-        max: Math.ceil(Math.max(...worldlineValues, ...readings.map(r => parseFloat(formatDivergenceReading(r)))) * 10) / 10
-      },
-      annotations: annotations,
-      tooltip: {
-        enabled: true,
-        shared: false,
-        intersect: false,
-        custom: function({ series, seriesIndex, dataPointIndex, w }) {
-          // Skip the first point (base worldline with no experiment)
-          if (dataPointIndex === 0) {
-            return `
-              <div class="custom-tooltip">
-                <div class="tooltip-title">Base Worldline</div>
-                <div class="tooltip-value">Value: ${series[seriesIndex][dataPointIndex].toFixed(6)}</div>
-                <div class="tooltip-info">Starting point with no experiments</div>
-              </div>
-            `;
-          }
-      
-          // For other points, get the associated experiment
-          const point = worldlineHistory[dataPointIndex];
-          const experiment = point?.added_experiment;
-          
-          // For backward compatibility - if API doesn't include experiment details
-          const experimentNumber = dataPointIndex;
-          /* istanbul ignore next -- the dataPointIndex === 0 case returns at
-             the top of this function, so the index is always > 0 here and
-             the `: 0` fallback of this ternary can never run. */
-          const previousValue = dataPointIndex > 0 ? series[seriesIndex][dataPointIndex-1] : 0;
-          const currentValue = series[seriesIndex][dataPointIndex];
-          const change = currentValue - previousValue;
-          const changeDisplay = (change >= 0 ? '+' : '') + change.toFixed(6);
-      
-          return `
-            <div class="custom-tooltip">
-              <div class="tooltip-title">
-                ${experiment?.name ? escapeHtml(experiment.name) : `Experiment ${experimentNumber}`}
-              </div>
-              <div class="tooltip-value">Value: ${currentValue.toFixed(6)}</div>
-              <div class="tooltip-change">Change: ${changeDisplay}</div>
-              ${experiment ? `
-                <div class="tooltip-divider"></div>
-                <div class="tooltip-creator">By: ${escapeHtml(experiment.creator_id) || 'Unknown'}</div>
-                ${experiment.status ? `<div class="tooltip-status">Status: ${escapeHtml(experiment.status)}</div>` : ''}
-                ${experiment.description ? `<div class="tooltip-description">${escapeHtml(experiment.description)}</div>` : ''}
-                ${experiment.results ? `<div class="tooltip-results"><strong>Results:</strong> ${escapeHtml(experiment.results)}</div>` : ''}
-              ` : ''}
-            </div>
-          `;
-        },
-        style: {
-          fontSize: '12px'
-        }
-      },
-      dataLabels: {
-        enabled: true,
-        formatter: (value) => value.toFixed(6),
-        offsetY: -20,
-        style: {
-          fontSize: '12px',
-          colors: ['#304758']
-        }
-      },
-      grid: {
-        borderColor: "#e7e7e7",
-        row: {
-          colors: ['#f9f9f9', 'transparent'],
-          opacity: 0.2
-        },
-        xaxis: {
-          lines: {
-            show: false // Hide vertical grid lines
-          }
-        },
-        yaxis: {
-          lines: {
-            show: true,
-            opacity: 0.1
-          }
-        }
-      }
-    };
-
-    // Chart series
-    const series = [{
-      name: 'Worldline',
-      data: worldlineValues
-    }];
+    // Horizontal lines for the known divergence readings. A reading without a
+    // number has no place on the axis and would break its range.
+    const divergenceLines = readings.map(reading => {
+      const color = getBootstrapColor(reading.status);
+      return {
+        name: reading.status,
+        yAxis: parseFloat(formatDivergenceReading(reading)),
+        lineStyle: { color },
+        label: { backgroundColor: `${color}80` } // 50% transparent using hex alpha
+      };
+    }).filter(line => Number.isFinite(line.yAxis));
     
-    return { chartOptions: options, chartSeries: series };
+    const allValues = [...worldlineValues, ...divergenceLines.map(line => line.yAxis)];
+    
+    // Tooltip HTML for one point of the worldline
+    const formatTooltip = ([{ dataIndex }]) => {
+      const currentValue = worldlineValues[dataIndex];
+      
+      // The first point is the base worldline with no experiment
+      if (dataIndex === 0) {
+        return `
+          <div class="worldline-tooltip">
+            <div class="tooltip-title">Base Worldline</div>
+            <div class="tooltip-value">Value: ${currentValue.toFixed(6)}</div>
+            <div class="tooltip-info">Starting point with no experiments</div>
+          </div>
+        `;
+      }
+      
+      // The API may leave out the experiment details
+      const experiment = worldlineHistory[dataIndex].added_experiment;
+      const change = currentValue - worldlineValues[dataIndex - 1];
+      const changeDisplay = (change >= 0 ? '+' : '') + change.toFixed(6);
+      
+      return `
+        <div class="worldline-tooltip">
+          <div class="tooltip-title">
+            ${experiment?.name ? escapeHtml(experiment.name) : `Experiment ${dataIndex}`}
+          </div>
+          <div class="tooltip-value">Value: ${currentValue.toFixed(6)}</div>
+          <div class="tooltip-change">Change: ${changeDisplay}</div>
+          ${experiment ? `
+            <div class="tooltip-divider"></div>
+            <div class="tooltip-creator">By: ${escapeHtml(experiment.creator_id) || 'Unknown'}</div>
+            ${experiment.status ? `<div class="tooltip-status">Status: ${escapeHtml(experiment.status)}</div>` : ''}
+            ${experiment.description ? `<div class="tooltip-description">${escapeHtml(experiment.description)}</div>` : ''}
+            ${experiment.results ? `<div class="tooltip-results"><strong>Results:</strong> ${escapeHtml(experiment.results)}</div>` : ''}
+          ` : ''}
+        </div>
+      `;
+    };
+    
+    // Readable on a light and on a dark page
+    const textColor = '#7d868f';
+    const gridColor = 'rgba(125, 134, 143, 0.25)';
+    
+    return {
+      color: ['#3366ff'],
+      grid: { left: 90, right: 30, top: 50, bottom: 40 },
+      toolbox: {
+        iconStyle: { borderColor: textColor },
+        feature: {
+          dataZoom: { yAxisIndex: 'none' },
+          restore: {},
+          saveAsImage: { name: 'worldline-chart' }
+        }
+      },
+      // Dragging pans a zoomed chart; the wheel alone keeps scrolling the page
+      dataZoom: [{
+        type: 'inside',
+        zoomOnMouseWheel: 'ctrl',
+        moveOnMouseWheel: false
+      }],
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        formatter: formatTooltip,
+        padding: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.95)',
+        borderColor: '#ddd',
+        textStyle: { color: '#212529', fontSize: 12 }
+      },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLabel: { color: textColor },
+        axisLine: { lineStyle: { color: textColor } }
+      },
+      yAxis: {
+        type: 'value',
+        name: 'Worldline Value',
+        nameLocation: 'middle',
+        nameGap: 70,
+        nameTextStyle: { color: textColor },
+        min: Math.floor(Math.min(...allValues) * 10) / 10,
+        max: Math.ceil(Math.max(...allValues) * 10) / 10,
+        axisLabel: { color: textColor, formatter: (value) => value.toFixed(6) },
+        splitLine: { lineStyle: { color: gridColor } }
+      },
+      series: [{
+        name: 'Worldline',
+        type: 'line',
+        data: worldlineValues,
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 12,
+        lineStyle: { width: 3 },
+        itemStyle: { borderColor: '#fff', borderWidth: 2 },
+        label: {
+          show: true,
+          position: 'top',
+          distance: 10,
+          color: textColor,
+          formatter: ({ value }) => value.toFixed(6)
+        },
+        labelLayout: { hideOverlap: true }, // narrow screens
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { type: 'dashed', width: 2, opacity: 0.9 },
+          label: {
+            position: 'insideStartTop',
+            formatter: '{b}',
+            color: '#fff',
+            fontSize: 11,
+            fontWeight: 'bold',
+            padding: [2, 5]
+          },
+          data: divergenceLines
+        }
+      }]
+    };
   }, [worldlineHistory, readings]);
 
   return (
@@ -684,13 +636,12 @@ const WorldlineMonitor = () => {
             </div>
           ) : worldlineHistory.length > 0 && readings.length > 0 ? (
             <div className="chart-container" data-testid="worldline-chart">
-              <ReactApexChart
-                data-testid="apex-chart"
+              <EChart
+                data-testid="worldline-echart"
                 key={chartKey} // Force re-render when data changes
-                options={chartOptions}
-                series={chartSeries}
-                type="line"
+                option={chartOption}
                 height={400}
+                label="Worldline values with the known divergence lines"
               />
               <div className="chart-legend mt-3">
                 <div className="small text-muted mb-2">Known Divergence Lines:</div>
@@ -904,59 +855,6 @@ const WorldlineMonitor = () => {
         .history-table-container {
           max-height: 300px;
           overflow-y: auto;
-        }
-
-        :global(.custom-tooltip) {
-          background: rgba(255, 255, 255, 0.95);
-          border: 1px solid #ddd;
-          border-radius: 5px;
-          box-shadow: 2px 2px 6px rgba(0,0,0,0.1);
-          padding: 10px;
-          min-width: 200px;
-        }
-      
-        :global(.tooltip-title) {
-          font-weight: bold;
-          font-size: 14px;
-          margin-bottom: 5px;
-        }
-      
-        :global(.tooltip-value) {
-          color: #3366ff;
-          font-family: monospace;
-          font-size: 13px;
-        }
-        
-        :global(.tooltip-change) {
-          color: #666;
-          font-family: monospace;
-          font-size: 12px;
-          margin-bottom: 5px;
-        }
-        
-        :global(.tooltip-divider) {
-          height: 1px;
-          background: #eee;
-          margin: 5px 0;
-        }
-        
-        :global(.tooltip-name) {
-          font-weight: bold;
-          margin-top: 5px;
-        }
-        
-        :global(.tooltip-creator) {
-          font-size: 11px;
-          color: #666;
-          margin-bottom: 5px;
-        }
-        
-        :global(.tooltip-description) {
-          font-size: 11px;
-          font-style: italic;
-          max-width: 200px;
-          white-space: normal;
-          word-wrap: break-word;
         }
       `}</style>
     </div>

@@ -106,7 +106,7 @@ const Home = () => {
               <Card.Body>
                 <Card.Title>Advanced Visualizations</Card.Title>
                 <Card.Text>
-                  Interactive charts and data visualizations using ApexCharts with real-time updates.
+                  Interactive charts and data visualizations using Apache ECharts with real-time updates.
                 </Card.Text>
               </Card.Body>
             </Card>

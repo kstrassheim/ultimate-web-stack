@@ -1,6 +1,6 @@
 // Issue #155: defense-in-depth HTML escape for strings that get
 // interpolated into a template literal and then handed to a DOM writer
-// that bypasses React (here: ApexCharts' `tooltip.custom` callback).
+// that bypasses React (here: the ECharts `tooltip.formatter` callback).
 // React's own JSX escaping only protects values that flow through React;
 // once the value leaves React's tree as part of an HTML string, the
 // caller is responsible for escaping, otherwise a stored XSS on a
@@ -8,7 +8,7 @@
 //
 // Keep this list conservative: only the five characters that have HTML
 // special meaning inside text content and inside double- or single-
-// quoted attribute values. ApexCharts writes the tooltip string into
+// quoted attribute values. ECharts writes the tooltip string into
 // the document as HTML, so we treat the result as a TEXT NODE
 // payload — no attribute-value context is needed, but the five
 // characters below cover both contexts and stay symmetric with OWASP

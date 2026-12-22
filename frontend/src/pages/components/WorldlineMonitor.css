@@ -1,0 +1,44 @@
+/* Content of the worldline chart tooltip. ECharts creates the box around it
+   and sets white-space: nowrap there, so long texts have to wrap here. */
+.worldline-tooltip {
+  min-width: 180px;
+  max-width: 260px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.worldline-tooltip .tooltip-title {
+  font-weight: bold;
+  font-size: 14px;
+  margin-bottom: 5px;
+}
+
+.worldline-tooltip .tooltip-value {
+  color: #3366ff;
+  font-family: monospace;
+  font-size: 13px;
+}
+
+.worldline-tooltip .tooltip-change {
+  color: #666;
+  font-family: monospace;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+
+.worldline-tooltip .tooltip-divider {
+  height: 1px;
+  background: #eee;
+  margin: 5px 0;
+}
+
+.worldline-tooltip .tooltip-creator {
+  font-size: 11px;
+  color: #666;
+  margin-bottom: 5px;
+}
+
+.worldline-tooltip .tooltip-description {
+  font-size: 11px;
+  font-style: italic;
+}
