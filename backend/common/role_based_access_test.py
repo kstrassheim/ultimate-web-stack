@@ -160,6 +160,40 @@ class TestRoleBasedAccess:
         assert result == "Function executed with value1 and value2"
         mock_logger.info.assert_called_once()
 
+    @pytest.mark.asyncio
+    async def test_mock_issued_roles_are_authoritative(self, mock_logger):
+        """The roles the mock scheme issued win over the token attribute.
+
+        The mock auth scheme resolves the caller against its server-side
+        identity table and hands the granted roles over in
+        `mock_issued_roles`. The gate must use those, so a token attribute
+        can never widen them (issue #162).
+        """
+        from types import SimpleNamespace
+
+        token = SimpleNamespace(roles=["Admin"], mock_issued_roles=["User"])
+
+        decorated_func = required_roles(["Admin"])(sample_func)
+
+        with pytest.raises(HTTPException) as excinfo:
+            await decorated_func(token=token)
+
+        assert excinfo.value.status_code == 403
+        assert "You do not have access to this resource" in excinfo.value.detail
+
+    @pytest.mark.asyncio
+    async def test_mock_issued_roles_grant_access(self, mock_logger):
+        """The mock-issued roles are what the gate checks against."""
+        from types import SimpleNamespace
+
+        token = SimpleNamespace(roles=["User"], mock_issued_roles=["Admin"])
+
+        decorated_func = required_roles(["Admin"])(sample_func)
+
+        result = await decorated_func(token=token)
+
+        assert result == "Function executed successfully"
+
     def test_signature_preservation(self):
         """Test that the decorator preserves function signature"""
         # Decorate our test function

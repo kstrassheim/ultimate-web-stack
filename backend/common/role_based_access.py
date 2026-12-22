@@ -22,6 +22,16 @@ def required_roles(required_roles: List[str], check_all: bool = False):
                 logger.error(http_ex)
                 raise http_ex
 
+            # Under the development mock scheme the roles the mock itself
+            # issued are authoritative: a role attribute on the token can
+            # never widen them. The mock resolves the caller against its
+            # server-side identity table and hands the granted roles over
+            # in `mock_issued_roles`, so a forged payload claiming "Admin"
+            # stops at the token and never reaches this gate (issue #162).
+            issued_roles = getattr(token, "mock_issued_roles", None)
+            if isinstance(issued_roles, (list, tuple)):
+                roles = issued_roles
+
             normalized_roles = [role.lower() for role in roles]
             normalized_required_roles = [role.lower() for role in required_roles]
             

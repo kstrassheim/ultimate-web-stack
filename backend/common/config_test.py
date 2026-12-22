@@ -39,6 +39,7 @@ class TestConfigModule:
         """Test mock_enabled is True when MOCK=true in environment"""
         # Set up environment
         os.environ['MOCK'] = 'true'
+        os.environ['ALLOW_INSECURE_MOCK_AUTH'] = 'true'
         
         # Mock file operations
         mock_json = {"env": {"value": "dev"}}
@@ -51,8 +52,32 @@ class TestConfigModule:
             
             # Verify mock_enabled is True
             assert common.config.mock_enabled == True
+            # The mock mode is active - both opt-ins are set
+            assert common.config.mock_mode_active == True
             # Verify config path includes 'mock'
             assert 'mock/' in common.config.config_path
+
+    def test_mock_enabled_without_opt_in_keeps_the_real_config(self, reset_config_module):
+        """MOCK=true on its own must not switch the app into mock mode.
+
+        The mock mode brings the fake Entra config, the in-memory database
+        and the mock auth scheme with it - and the dev deployment is
+        reachable from the public internet. Without the explicit opt-in the
+        app keeps its real configuration (issue #162).
+        """
+        os.environ['MOCK'] = 'true'
+        os.environ.pop('ALLOW_INSECURE_MOCK_AUTH', None)
+
+        mock_json = {"env": {"value": "dev"}}
+        with patch('builtins.open', mock_open(read_data=json.dumps(mock_json))), \
+             patch('json.load', return_value=mock_json), \
+             patch('os.path.dirname', return_value='/mock/path'):
+
+            import common.config
+
+            assert common.config.mock_enabled == True
+            assert common.config.mock_mode_active == False
+            assert 'mock/' not in common.config.config_path
     
     def test_mock_enabled_false(self, reset_config_module):
         """Test mock_enabled is False when MOCK is not true"""
@@ -73,6 +98,49 @@ class TestConfigModule:
             # Verify config path does not include 'mock'
             assert 'mock/' not in common.config.config_path
     
+    def test_allow_insecure_mock_auth_true(self, reset_config_module):
+        """The second opt-in for the mock auth scheme is read from
+        ALLOW_INSECURE_MOCK_AUTH (issue #162)."""
+        os.environ['MOCK'] = 'true'
+        os.environ['ALLOW_INSECURE_MOCK_AUTH'] = 'true'
+
+        mock_json = {"env": {"value": "dev"}}
+        with patch('builtins.open', mock_open(read_data=json.dumps(mock_json))), \
+             patch('json.load', return_value=mock_json), \
+             patch('os.path.dirname', return_value='/mock/path'):
+
+            import common.config
+
+            assert common.config.allow_insecure_mock_auth is True
+
+    def test_allow_insecure_mock_auth_false_by_default(self, reset_config_module):
+        """Without the explicit opt-in the insecure mock auth scheme stays
+        switched off - MOCK=true alone must not be enough (issue #162)."""
+        os.environ['MOCK'] = 'true'
+        os.environ.pop('ALLOW_INSECURE_MOCK_AUTH', None)
+
+        mock_json = {"env": {"value": "dev"}}
+        with patch('builtins.open', mock_open(read_data=json.dumps(mock_json))), \
+             patch('json.load', return_value=mock_json), \
+             patch('os.path.dirname', return_value='/mock/path'):
+
+            import common.config
+
+            assert common.config.allow_insecure_mock_auth is False
+
+    def test_allow_insecure_mock_auth_is_case_insensitive(self, reset_config_module):
+        os.environ['MOCK'] = 'true'
+        os.environ['ALLOW_INSECURE_MOCK_AUTH'] = 'TRUE'
+
+        mock_json = {"env": {"value": "dev"}}
+        with patch('builtins.open', mock_open(read_data=json.dumps(mock_json))), \
+             patch('json.load', return_value=mock_json), \
+             patch('os.path.dirname', return_value='/mock/path'):
+
+            import common.config
+
+            assert common.config.allow_insecure_mock_auth is True
+
     def test_file_not_found_fallback(self, reset_config_module):
         """Test fallback to alternate config path when file not found"""
         # Set up environment

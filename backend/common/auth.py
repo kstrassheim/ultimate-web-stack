@@ -1,6 +1,6 @@
 from os import environ as os_environ, path as os_path
 from fastapi_azure_auth.auth import SingleTenantAzureAuthorizationCodeBearer
-from common.config import tfconfig, mock_enabled
+from common.config import tfconfig, mock_enabled, mock_mode_active
 from common.log import logger
 import jwt
 from jwt import InvalidTokenError  # base class for all PyJWT decode errors
@@ -20,9 +20,33 @@ from rich import print as rprint
 from rich.console import Console
 from rich.panel import Panel
 
+# The mock scheme is an authentication bypass by design: it authenticates
+# development identities without ever talking to Entra. It is installed only
+# when BOTH opt-ins are present and never outside the dev environment:
+#
+#   MOCK=true                     -> "run in mock mode"
+#   ALLOW_INSECURE_MOCK_AUTH=true -> "I know this accepts mock identities"
+#
+# A stray MOCK=true application setting on the public dev deployment is
+# therefore *not* enough to disable authentication there: the real Entra
+# scheme stays in place and the request is rejected (issue #162).
+mock_auth_active = tfconfig["env"]["value"] == "dev" and mock_mode_active
+
 # dont apply mock on other environment than dev and only if mock_enabled is set to true
-if tfconfig["env"]["value"] != "dev" or not mock_enabled:
+if not mock_auth_active:
     console = Console()
+    if mock_enabled:
+        console.print(
+            Panel(
+                "MOCK requested but [bold]ALLOW_INSECURE_MOCK_AUTH[/bold] is not set - "
+                "refusing to install the insecure mock auth scheme",
+                style="bold red",
+            )
+        )
+        logger.error(
+            "MOCK=true but ALLOW_INSECURE_MOCK_AUTH is not set - the insecure mock "
+            "auth scheme was NOT installed, real Azure authentication is used"
+        )
     console.print(Panel(f"MOCK [bold]DISABLED[/bold] passing real Azure Scheme", style="green"))
     azure_scheme = SingleTenantAzureAuthorizationCodeBearer(
         app_client_id=tfconfig["client_id"]["value"],  
@@ -69,7 +93,7 @@ def verify_token(
         required_roles = []
     try:
         # Use the same condition pattern for consistency
-        if tfconfig["env"]["value"] != "dev" or not mock_enabled:
+        if not mock_auth_active:
             # For real Azure auth, manually verify the token
             # Get the JWKS URL for your tenant
             jwks_url = f"https://login.microsoftonline.com/{tfconfig['tenant_id']['value']}/discovery/v2.0/keys"
@@ -104,69 +128,33 @@ def verify_token(
 
             return claims
         else:
-            # Mock implementation
-            logger.warning("MOCK TOKEN VERIFICATION: Accepting any token without validation")
-            try:
-                # Try to decode the token without verification
-                # This will work for valid JWT format tokens
-                parts = token.split('.')
-                if len(parts) == 3:  # Proper JWT format (header.payload.signature)
-                    import base64
-                    import json
-                    
-                    # Decode the payload (middle part)
-                    # Fix padding for base64 decoding
-                    padded = parts[1] + "=" * (4 - len(parts[1]) % 4)
-                    decoded = base64.b64decode(padded.replace('-', '+').replace('_', '/'))
-                    claims = json.loads(decoded)
-                    
-                    # Ensure minimum required claims exist
-                    if not claims.get("sub"):
-                        claims["sub"] = "mock-subject-id"
-                    if not claims.get("name"):
-                        claims["name"] = "Mock User"
-                    if not claims.get("roles"):
-                        claims["roles"] = ["User"]
-                        
-                    logger.info(f"Mock token decoded with claims: {claims}")
-                    
-                    # Check roles if required_roles is not empty
-                    if required_roles:
-                        _verify_roles(claims, required_roles, check_all)
-                        
-                    return claims
-                else:
-                    # For non-JWT format tokens, return a mock object
-                    mock_claims = {
-                        "sub": "mock-subject-id",
-                        "name": "Mock User",
-                        "roles": ["User"],
-                        "aud": tfconfig["client_id"]["value"],
-                        "iss": f"https://login.microsoftonline.com/{tfconfig['tenant_id']['value']}/v2.0",
-                        "mock_generated": True
-                    }
-                    
-                    # Check roles if required_roles is not empty
-                    if required_roles:
-                        _verify_roles(mock_claims, required_roles, check_all)
-                        
-                    return mock_claims
-            except Exception as e:
-                logger.warning(f"Failed to decode mock token, using default: {str(e)}")
-                # Return default mock claims if token couldn't be decoded
-                default_claims = {
-                    "sub": "mock-subject-id",
-                    "name": "Mock User",
-                    "roles": ["User"],
-                    "mock_generated": True
-                }
-                
-                # Check roles if required_roles is not empty
-                if required_roles:
-                    _verify_roles(default_claims, required_roles, check_all)
-                    
-                return default_claims
-            
+            # Mock implementation (issue #162).
+            #
+            # The caller has to present one of the mock identities the app
+            # knows about. The token is NOT trusted for authorization: it is
+            # only a lookup key into the server-side identity table, and the
+            # roles that come back are the ones the mock itself issues. A
+            # forged token can therefore not claim the Admin role, and an
+            # unknown token is rejected instead of falling back to a default
+            # user.
+            logger.info(
+                "MOCK TOKEN VERIFICATION: resolving the caller against the "
+                "server-side mock identity table"
+            )
+            from mock.mock_identity import resolve_mock_identity
+
+            # Raises HTTPException(401) for a missing, malformed or unknown
+            # token - there is no "accept anything" fallback any more.
+            claims = resolve_mock_identity(token)
+
+            logger.info(f"Mock identity resolved with claims: {claims}")
+
+            # Check roles if required_roles is not empty
+            if required_roles:
+                _verify_roles(claims, required_roles, check_all)
+
+            return claims
+
     except InvalidTokenError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

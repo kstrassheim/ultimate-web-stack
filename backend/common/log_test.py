@@ -69,9 +69,9 @@ class TestLogModule:
             patch("common.log.MockAzureLogHandler", DummyAzureLogHandler), \
             patch("opencensus.ext.azure.common.utils.validate_instrumentation_key", lambda k: None), \
             patch("common.config.tfconfig", mc.tfconfig), \
-            patch("common.config.mock_enabled", mc.mock_enabled), \
+            patch("common.config.mock_mode_active", mc.mock_enabled), \
             patch("common.log.tfconfig", mc.tfconfig), \
-            patch("common.log.mock_enabled", mc.mock_enabled), \
+            patch("common.log.mock_mode_active", mc.mock_enabled), \
             patch("sys.stdout", captured_output):
 
             # Track addHandler calls
@@ -119,7 +119,7 @@ class TestLogModule:
         # First, test when mock_enabled is True.
         mock_config.mock_enabled = True
         with patch('common.config.tfconfig', mock_config.tfconfig), \
-             patch('common.config.mock_enabled', mock_config.mock_enabled), \
+             patch('common.config.mock_mode_active', mock_config.mock_enabled), \
              patch('logging.getLogger', return_value=MagicMock()), \
              patch('opencensus.ext.azure.trace_exporter.AzureExporter', new=lambda **opts: None), \
              patch('logging.StreamHandler', return_value=MagicMock()), \
@@ -140,7 +140,7 @@ class TestLogModule:
             called = True
             return MagicMock()
         with patch('common.config.tfconfig', mock_config.tfconfig), \
-             patch('common.config.mock_enabled', mock_config.mock_enabled), \
+             patch('common.config.mock_mode_active', mock_config.mock_enabled), \
              patch('logging.getLogger', return_value=MagicMock()), \
              patch('opencensus.ext.azure.trace_exporter.AzureExporter', new=fake_azure_exporter), \
              patch('logging.StreamHandler', return_value=MagicMock()), \
@@ -184,9 +184,9 @@ class TestLogModuleGaps:
             patch("common.log.logging.StreamHandler", return_value=DummyAzureLogHandler()), \
             patch("common.log.MockAzureLogHandler", DummyAzureLogHandler), \
             patch("common.config.tfconfig", mc.tfconfig), \
-            patch("common.config.mock_enabled", mc.mock_enabled), \
+            patch("common.config.mock_mode_active", mc.mock_enabled), \
             patch("common.log.tfconfig", mc.tfconfig), \
-            patch("common.log.mock_enabled", mc.mock_enabled):
+            patch("common.log.mock_mode_active", mc.mock_enabled):
             import common.log
             common.log.create_fixed_logger()
 

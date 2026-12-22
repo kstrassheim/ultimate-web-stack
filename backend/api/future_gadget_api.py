@@ -12,13 +12,13 @@ from db.future_gadget_lab_data_service import (
     calculate_worldline_status,
 )
 
-from common.config import mock_enabled, tfconfig
+from common.config import mock_mode_active, tfconfig
 
 # Initialize router
 future_gadget_api_router = APIRouter(tags=["Future Gadget Lab"])
 
 # Initialize data service based on environment configuration
-if mock_enabled:
+if mock_mode_active:
     # Important: import this only when mock enabled - locally, because on deploy the mock folder does not exist
     from mock.mock_future_gadget_lab_data_service import MockFutureGadgetLabDataService
     fgl_service = MockFutureGadgetLabDataService()

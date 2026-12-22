@@ -1574,16 +1574,16 @@ class TestFglTestDataSeeding:
         assert main._should_seed_fgl_test_data() is False
 
         # "auto" + non-MOCK -> no seed (production default).
-        monkeypatch.setattr(main, "mock_enabled", False)
+        monkeypatch.setattr(main, "mock_mode_active", False)
         monkeypatch.setenv("SEED_FGL_TEST_DATA", "auto")
         assert main._should_seed_fgl_test_data() is False
 
         # Unknown values fall back to the auto/MOCK behaviour (don't
         # crash, don't silently force seeding on).
-        monkeypatch.setattr(main, "mock_enabled", True)
+        monkeypatch.setattr(main, "mock_mode_active", True)
         monkeypatch.setenv("SEED_FGL_TEST_DATA", "yes-please")
         assert main._should_seed_fgl_test_data() is True
-        monkeypatch.setattr(main, "mock_enabled", False)
+        monkeypatch.setattr(main, "mock_mode_active", False)
         monkeypatch.setenv("SEED_FGL_TEST_DATA", "yes-please")
         assert main._should_seed_fgl_test_data() is False
 

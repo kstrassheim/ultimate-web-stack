@@ -867,7 +867,7 @@ class TestNonMockServiceInitialization:
     Cosmos-backed FutureGadgetLabDataService when MOCK is off.
 
     The module is executed fresh (under a different module name) with
-    ``common.config.mock_enabled`` patched to False and a stubbed
+    ``common.config.mock_mode_active`` patched to False and a stubbed
     ``FutureGadgetLabDataService`` constructor, so no network or real
     Cosmos client is ever touched.
     """
@@ -876,7 +876,7 @@ class TestNonMockServiceInitialization:
         import common.config as config_module
         import db.future_gadget_lab_data_service as fgl_db
 
-        monkeypatch.setattr(config_module, "mock_enabled", False)
+        monkeypatch.setattr(config_module, "mock_mode_active", False)
         monkeypatch.setattr(config_module, "tfconfig", tfconfig_dict)
 
         fake_service = MagicMock(name="fgl_service")

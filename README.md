@@ -188,6 +188,13 @@ Here we will regard how to start the test runs locally.
 >   obvious `python main.py` invocation works (see issue #107); do not
 >   add startup flags here without mirroring them in the dev/prod
 >   entries, or the three ways of starting the app will drift again.
+> - **Mock mode (local only):** running without an Entra tenant needs
+>   `MOCK=true` *and* `ALLOW_INSECURE_MOCK_AUTH=true`. The second flag is a
+>   deliberate opt-in, because the mock auth scheme is a stand-in for Entra
+>   rather than an authentication implementation: it only serves clients on
+>   the machine the backend runs on, and it grants only the roles it issues
+>   itself (issue #162). `frontend/start-backend.js`, the `npm run backend*`
+>   scripts and the `FastAPI - Mock` launch config set both for you.
 
 #### Backend (PyTest)
 You can start all test runs by calling. You have to be in the ./backend folder.

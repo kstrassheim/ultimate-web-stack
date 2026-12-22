@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 load_dotenv()
 # Import config early so we can gate /docs, /redoc, /openapi.json
 # in non-dev environments (see issue #95) at FastAPI construction time.
-from common.config import tfconfig, origins
+from common.config import tfconfig, origins, mock_mode_active
 
 # Security headers applied to every HTTP response (issue #98).
 #
@@ -109,8 +109,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 # get routers
 from api.api import api_router
 from api.future_gadget_api import future_gadget_api_router
-# Check MOCK environment variable
-mock_enabled = os_environ.get("MOCK", "false").lower() == "true"
+# `mock_mode_active` (imported above) is the master switch for the mock
+# mode - the fake Entra config, the in-memory database, the mock telemetry
+# and the mock auth scheme. It is only on when the developer opted in
+# explicitly; see common/config.py and issue #162.
 
 # ---------------------------------------------------------------------
 # Future Gadget Lab test-data seeding (issue #112)
@@ -158,7 +160,7 @@ def _should_seed_fgl_test_data() -> bool:
         return True
     if raw == "false":
         return False
-    return mock_enabled
+    return mock_mode_active
 
 
 # Init FastAPI - hide API discovery surface (/docs, /redoc, /openapi.json)

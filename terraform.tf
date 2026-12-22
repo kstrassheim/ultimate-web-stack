@@ -68,6 +68,13 @@ resource "azurerm_linux_web_app" "web" {
   }
 
   # Add the telemetry instrumentation key as an app setting
+  #
+  # NEVER add MOCK or ALLOW_INSECURE_MOCK_AUTH here. The mock authentication
+  # scheme is a development-only stand-in that authenticates without Entra
+  # (issue #162). The backend only installs it when BOTH opt-ins are set
+  # *and* the request comes from a loopback client, so this app service
+  # keeps using the real Entra scheme even if MOCK is ever set by mistake -
+  # but the safe state is for neither setting to exist here at all.
   app_settings = {
     "APPINSIGHTS_INSTRUMENTATIONKEY" = azurerm_application_insights.log.instrumentation_key
     // !!! IMPORTANT or python site will not build !!!

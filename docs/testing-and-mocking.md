@@ -47,7 +47,9 @@ Selection is driven by a single flag per side:
 
 - Frontend: `npm_config_mock=true` (set by the `--mock` npm flag / the
   `test:frontend` script) and the Jest `moduleNameMapper`.
-- Backend: the `MOCK` environment variable (`true`/`false`).
+- Backend: the `MOCK` environment variable (`true`/`false`), plus the explicit
+  `ALLOW_INSECURE_MOCK_AUTH` opt-in for the mock *auth* scheme (see the auth
+  seam section below).
 
 ## Frontend mocking (transparent via Vite / Jest — no interception)
 
@@ -131,6 +133,37 @@ config_path = "mock/terraform.mock.config.json" if mock_enabled else "terraform.
 `backend/conftest.py` forces `os.environ["MOCK"] = "true"` **before any module is
 imported**, so the whole pytest suite runs in mock mode with no real Azure creds.
 
+### The auth seam — guarded, and opt-in twice
+
+The mock authentication scheme is a *stand-in* for Entra, not an
+authentication implementation: it authenticates development identities without
+verifying anything. Because the dev deployment is reachable from the public
+internet (`https://ultimate-web-stack-dev.azurewebsites.net`), the whole mock
+mode is opt-in twice, and the auth scheme is guarded at runtime (issue #162):
+
+| Guard | Where | What it stops |
+|---|---|---|
+| `MOCK=true` **and** `ALLOW_INSECURE_MOCK_AUTH=true`, dev env only | `backend/common/config.py`, `backend/common/auth.py` | A stray `MOCK=true` app setting on a reachable deployment. Without the second opt-in the mock mode stays off entirely: the app keeps its real config, its real database and the real Entra scheme. |
+| Loopback-only clients | `backend/mock/MockAzureAuthScheme.py`, `backend/common/socket.py` | Any request that does not come from the machine the backend runs on — including the public dev host, where the peer is the reverse proxy. |
+| Server-issued roles | `backend/mock/mock_identity.py` | A forged payload claiming `roles: ["Admin"]`. The token is only a lookup key into the server-side identity table; the roles come from that table. |
+
+Consequences for local development:
+
+- `MOCK=true` alone no longer activates the mock mode at all - the backend
+  keeps its real configuration and its real authentication. Set
+  `ALLOW_INSECURE_MOCK_AUTH=true` as well (`frontend/start-backend.js` and the
+  `npm run backend*` / `test:backend` scripts do this for you, and so does
+  `.vscode/launch.json`).
+- The mock scheme only answers clients on the same machine. A backend started
+  with `--host 0.0.0.0` still only serves loopback peers; the port is open,
+  the mock identities are not.
+- The mock identities are the ones the frontend mock ships in
+  `frontend/mock/accounts.js`. The backend keeps its own copy of that table
+  (`backend/mock/mock_identity.py`) and a drift test
+  (`backend/mock/mock_identity_test.py`) fails if the two diverge.
+- An unknown or malformed token is rejected with 401. There is no
+  "default mock user" fallback any more.
+
 ### The DB seam — this is the only data-layer swap
 
 `backend/api/future_gadget_api.py` chooses the data service at import time:
@@ -168,9 +201,11 @@ use the identical logic over a tiny DB.
 
 ### Other backend seams
 
-- **Auth** (`backend/common/auth.py`): in `dev` + `MOCK`, the real Azure scheme is
-  replaced by `mock/MockAzureAuthScheme.py`, which accepts any bearer token. This
-  is what lets the mock frontend JWTs pass through in E2E.
+- **Auth** (`backend/common/auth.py`): in `dev` + `MOCK` + `ALLOW_INSECURE_MOCK_AUTH`,
+  the real Azure scheme is replaced by `mock/MockAzureAuthScheme.py`, which
+  resolves the caller against the server-side mock identity table and serves
+  loopback clients only (see the auth seam section above). This is what lets the
+  mock frontend JWTs pass through in E2E.
 - **Telemetry** (`backend/common/log.py`): `MockAzureExporter` replaces the real
   App Insights exporter when `mock_enabled`.
 
@@ -191,8 +226,9 @@ Cypress. Read them there for the exact commands, hosts and ports: this
 document describes the ARCHITECTURE, and values that live in configuration
 are not repeated here — a copy of them only goes stale.
 
-- The **backend** is a real FastAPI process (`MOCK=true`) serving real endpoints
-  over HTTP/WebSocket, backed by the in-memory TinyDB.
+- The **backend** is a real FastAPI process (`MOCK=true` plus
+  `ALLOW_INSECURE_MOCK_AUTH=true`) serving real endpoints over HTTP/WebSocket,
+  backed by the in-memory TinyDB.
 - The **frontend** is the real Vite app (`npm_config_mock=true`) with the mock
   aliases compiled in for MSAL/Graph/telemetry only.
 - Cypress (`cypress.config.js`) drives the browser at the `baseUrl` set
@@ -200,8 +236,8 @@ are not repeated here — a copy of them only goes stale.
 
 So a click in the UI → real fetch/WebSocket → real FastAPI route → real service
 logic → in-memory TinyDB, and back. The only things not real are the identity
-provider (mock MSAL + permissive mock auth scheme), Cosmos DB (TinyDB stands in),
-and App Insights.
+provider (mock MSAL + the loopback-only mock auth scheme), Cosmos DB (TinyDB
+stands in), and App Insights.
 
 ### Why not `cy.intercept`
 
