@@ -286,8 +286,15 @@ async def worldline_status_websocket_endpoint(websocket: WebSocket):
                 # Wait for messages (mostly for ping/pong to keep connection alive)
                 data = await websocket.receive_text()
                 # Only respond with current worldline status to non-admin users
-                # (they can't send actual updates)
-                if "Admin" not in getattr(websocket.state.user, "roles", []):
+                # (they can't send actual updates).
+                #
+                # `websocket.state.user` is the dict that
+                # `ConnectionManager.auth_connect` stores (see
+                # common/socket.py), so the roles have to be read with the
+                # dict accessor. `getattr(..., "roles", [])` silently
+                # returned the default `[]` for a dict and therefore made
+                # this branch unconditional (issue #163).
+                if "Admin" not in websocket.state.user.get("roles", []):
                     # Get current worldline status
                     experiments = fgl_service.get_all_experiments()
                     readings = fgl_service.get_all_divergence_readings()
