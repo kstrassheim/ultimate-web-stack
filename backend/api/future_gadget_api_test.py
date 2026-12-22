@@ -5,6 +5,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 from types import SimpleNamespace
 from fastapi import WebSocketDisconnect
 import datetime
+import json
 
 from api.future_gadget_api import future_gadget_api_router
 from common.auth import azure_scheme
@@ -812,10 +813,11 @@ class TestWorldlineEndpoints:
         from api.future_gadget_api import worldline_status_websocket_endpoint
         
         # Test with regular user - should send status automatically on message
-        # Set up user roles
+        # Set up user roles. `state.user` is the dict that
+        # `ConnectionManager.auth_connect` stores, so the double has to use
+        # that shape and not an object with a `roles` attribute (issue #163).
         mock_websocket.state = MagicMock()
-        mock_websocket.state.user = MagicMock()
-        mock_websocket.state.user.roles = ["User"]
+        mock_websocket.state.user = {"sub": "user-1", "name": "Test User", "roles": ["User"]}
         
         # Set up to receive one message then disconnect
         mock_websocket.receive_text = AsyncMock(side_effect=["ping", WebSocketDisconnect()])
@@ -832,7 +834,7 @@ class TestWorldlineEndpoints:
         assert "timestamp" in sent_messages[0]
         
         # Test with Admin user - should not send automatic status
-        mock_websocket.state.user.roles = ["Admin"]
+        mock_websocket.state.user = {"sub": "admin-1", "name": "Admin User", "roles": ["Admin"]}
         sent_messages.clear()
         
         # Reset receive_text
@@ -846,6 +848,142 @@ class TestWorldlineEndpoints:
         
         # Verify no automatic response to Admin
         assert len(sent_messages) == 0
+
+
+class TestWorldlineStatusAdminRoleCheck:
+    """Regression coverage for issue #163.
+
+    The worldline-status WebSocket decides whether it echoes the current
+    worldline status back to the client based on the caller's roles. Those
+    roles are read from ``websocket.state.user``, which
+    ``ConnectionManager.auth_connect`` stores as a plain **dict**. Reading
+    them with ``getattr(user, "roles", [])`` always returned the default
+    ``[]`` for that dict, so the admin branch was dead code: every client,
+    Admins included, received the per-message status echo.
+
+    These tests drive the real authentication handshake (a real
+    ``ConnectionManager`` with a patched ``verify_token``) so ``state.user``
+    has exactly the shape production gives it, instead of a hand-rolled
+    object double. The old test double used ``SimpleNamespace``/``MagicMock``
+    objects with a ``roles`` attribute - which is why the bug slipped
+    through.
+    """
+
+    class _FakeWebSocket:
+        """Minimal WebSocket double: records frames, never touches the network."""
+
+        def __init__(self, text_frames=None):
+            self.state = SimpleNamespace()
+            # Loopback peer: the mock auth scheme is loopback-only (issue #162).
+            self.client = ("127.0.0.1", 54321)
+            self.accepted = False
+            self.closed = None
+            self.sent_texts = []
+            self.sent_jsons = []
+            self._text_frames = list(text_frames or [])
+
+        async def accept(self):
+            self.accepted = True
+
+        async def receive_json(self):
+            # The authentication frame a client sends right after connecting.
+            return {"token": "test-token"}
+
+        async def receive_text(self):
+            if not self._text_frames:
+                raise WebSocketDisconnect()
+            return self._text_frames.pop(0)
+
+        async def send_text(self, message):
+            self.sent_texts.append(message)
+
+        async def send_json(self, data):
+            self.sent_jsons.append(data)
+
+        async def close(self, code=1000, reason=""):
+            self.closed = (code, reason)
+
+    @pytest.fixture
+    def worldline_endpoint(self, monkeypatch):
+        """Wire the endpoint under test to a real ConnectionManager.
+
+        Returns an async helper that runs the real handshake plus one
+        message round-trip for a client with the given token claims and
+        hands back the fake WebSocket.
+        """
+        import common.socket
+        from api.future_gadget_api import worldline_status_websocket_endpoint
+        from common.socket import ConnectionManager
+
+        manager = ConnectionManager(receiver_roles=None, sender_roles=["Admin"])
+        monkeypatch.setattr("api.future_gadget_api.worldline_connection_manager", manager)
+        monkeypatch.setattr("api.future_gadget_api.logger", MagicMock())
+        monkeypatch.setattr(
+            "api.future_gadget_api.calculate_worldline_status",
+            MagicMock(return_value={
+                "current_worldline": 1.337192,
+                "base_worldline": 1.0,
+                "total_divergence": 0.337192,
+                "experiment_count": 3,
+            }),
+        )
+        monkeypatch.setattr("api.future_gadget_api.fgl_service.get_all_experiments", MagicMock(return_value=[]))
+        monkeypatch.setattr(
+            "api.future_gadget_api.fgl_service.get_all_divergence_readings",
+            MagicMock(return_value=[]),
+        )
+
+        async def _run(claims, text_frames=("ping",)):
+            # The token is only a lookup key here - no JWKS round-trip, no network.
+            monkeypatch.setattr(common.socket, "verify_token", lambda *args, **kwargs: claims)
+            ws = self._FakeWebSocket(text_frames=text_frames)
+            await worldline_status_websocket_endpoint(ws)
+            return ws
+
+        return _run
+
+    @pytest.mark.asyncio
+    async def test_admin_client_receives_no_status_echo(self, worldline_endpoint):
+        """An Admin must not get the per-message status echo (issue #163).
+
+        Before the fix the role lookup returned the default ``[]`` for the
+        dict that ``auth_connect`` stores, so the "Admin" branch was never
+        taken and the Admin received the echo as well.
+        """
+        ws = await worldline_endpoint({"sub": "admin-1", "name": "Admin User", "roles": ["Admin"]})
+
+        # The handshake stores the user as a dict - the shape the endpoint
+        # has to read the roles from.
+        assert ws.accepted is True
+        assert isinstance(ws.state.user, dict)
+        assert ws.state.user["roles"] == ["Admin"]
+        # No status echo for an Admin: they receive server broadcasts instead.
+        assert ws.sent_texts == []
+
+    @pytest.mark.asyncio
+    async def test_non_admin_client_still_receives_status_echo(self, worldline_endpoint):
+        """A non-Admin still gets the current status echoed back."""
+        ws = await worldline_endpoint({"sub": "user-1", "name": "Test User", "roles": ["User"]})
+
+        assert isinstance(ws.state.user, dict)
+        assert len(ws.sent_texts) == 1
+        payload = ws.sent_texts[0]
+        # The payload is sent as a text frame; accept either the raw status
+        # mapping or its JSON encoding so this test keeps asserting the
+        # behaviour (a status is echoed) rather than the payload encoding.
+        status = json.loads(payload) if isinstance(payload, str) else payload
+        assert status["current_worldline"] == 1.337192
+        assert "timestamp" in status
+
+    @pytest.mark.asyncio
+    async def test_client_without_roles_key_gets_status_echo(self, worldline_endpoint):
+        """A token without a ``roles`` claim counts as a non-admin."""
+        ws = await worldline_endpoint({"sub": "user-2", "name": "No Roles User"})
+
+        assert isinstance(ws.state.user, dict)
+        assert ws.state.user["roles"] == []
+        assert len(ws.sent_texts) == 1
+
 
 # ---------------------------------------------------------------------------
 # Coverage gap closures (issue #147)
