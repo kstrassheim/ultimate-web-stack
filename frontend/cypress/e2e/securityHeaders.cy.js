@@ -1,0 +1,122 @@
+/// <reference types="cypress" />
+
+/**
+ * End-to-end coverage of the security headers the backend puts on every
+ * response — issue #160.
+ *
+ * Issue #160: the Content-Security-Policy did not list the Application
+ * Insights browser SDK's regional configuration endpoint
+ * (`https://<region>-data.stats.monitor.azure.com`, e.g.
+ * `https://eu-data.stats.monitor.azure.com`). The browser therefore
+ * refused the SDK's config fetch and logged two error-level console
+ * messages on EVERY route of the deployed app, burying the real errors.
+ *
+ * The assertion is made against the real backend — no stubbing. Per
+ * docs/testing-and-mocking.md the E2E stack is the real FastAPI app
+ * with only the external boundaries faked, and this spec observes a real
+ * response instead of replacing one.
+ *
+ * Why the request goes straight to the backend instead of through
+ * `cy.visit`: in E2E the SPA shell is served by the Vite dev server
+ * (`npm run test:frontend`), which adds no security headers. In a
+ * deployment the very same header comes from the backend, which serves
+ * the built frontend from `backend/dist` — so the backend's response is
+ * the production source of the header under test.
+ */
+
+/** The host the App Insights SDK fetches its regional config from. */
+const APP_INSIGHTS_CONFIG_HOST = 'eu-data.stats.monitor.azure.com';
+
+/** The host the App Insights SDK POSTs telemetry to. */
+const APP_INSIGHTS_INGEST_HOST = 'westeurope-5.in.applicationinsights.azure.com';
+
+const BACKEND_URL = 'http://localhost:8000';
+
+/**
+ * Return the source tokens of one CSP directive.
+ *
+ * Mirrors the backend's own `_csp_sources` helper: the header looks
+ * like `default-src 'self'; script-src 'self'; connect-src 'self' ...`.
+ */
+function cspSources(csp, directive) {
+  const raw = csp
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.split(/\s+/)[0] === directive);
+  if (!raw) return [];
+  return raw.split(/\s+/).slice(1);
+}
+
+/**
+ * Return the CSP header of a response, whatever case the server sent it in.
+ */
+function cspHeader(response) {
+  const key = Object.keys(response.headers || {}).find(
+    (name) => name.toLowerCase() === 'content-security-policy',
+  );
+  return key ? response.headers[key] : undefined;
+}
+
+/**
+ * Return true iff `host` is permitted by the given CSP directive.
+ *
+ * Mirrors the browser's own host matching: an exact source has to equal
+ * the host, and a wildcard source (`*.example.com`) matches any host
+ * below that domain. Only `https` sources are considered — the request
+ * under test is an https one.
+ */
+function hostAllowed(csp, directive, host) {
+  return cspSources(csp, directive).some((source) => {
+    if (!source.startsWith('https://')) return false;
+    const sourceHost = source.slice('https://'.length).split('/')[0].split(':')[0];
+    if (!sourceHost.includes('*')) return sourceHost === host;
+    // CSP wildcard: '*.example.com' matches any host ending in
+    // '.example.com' (and only those).
+    const suffix = sourceHost.slice(1);
+    return host.endsWith(suffix) && host.length > suffix.length;
+  });
+}
+
+describe('Security headers — Content-Security-Policy (issue #160)', () => {
+  it('permits the App Insights SDK config origin in connect-src', () => {
+    cy.request(`${BACKEND_URL}/health`).then((response) => {
+      expect(response.status).to.equal(200);
+
+      const csp = cspHeader(response);
+      expect(csp, 'the backend must send a Content-Security-Policy').to.be.a('string');
+
+      // The SDK's config fetch must not be blocked (issue #160).
+      expect(
+        hostAllowed(csp, 'connect-src', APP_INSIGHTS_CONFIG_HOST),
+        `connect-src must permit ${APP_INSIGHTS_CONFIG_HOST}`,
+      ).to.equal(true);
+
+      // The other App Insights origins must keep working.
+      expect(
+        hostAllowed(csp, 'connect-src', APP_INSIGHTS_INGEST_HOST),
+      ).to.equal(true);
+      expect(
+        hostAllowed(csp, 'connect-src', 'js.monitor.azure.com'),
+      ).to.equal(true);
+
+      // connect-src stays an allow-list — the fix must not have widened
+      // it into a blanket allow.
+      expect(hostAllowed(csp, 'connect-src', 'evil.example.com')).to.equal(false);
+    });
+  });
+
+  it('sends the CSP on API responses too, not just on /health', () => {
+    cy.request({
+      url: `${BACKEND_URL}/api/this-route-does-not-exist`,
+      failOnStatusCode: false,
+    }).then((response) => {
+      expect(response.status).to.equal(404);
+
+      const csp = cspHeader(response);
+      expect(csp, 'every backend response must carry the CSP').to.be.a('string');
+      expect(
+        hostAllowed(csp, 'connect-src', APP_INSIGHTS_CONFIG_HOST),
+      ).to.equal(true);
+    });
+  });
+});

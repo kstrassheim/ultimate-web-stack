@@ -33,16 +33,26 @@ from common.config import tfconfig, origins
 # The CSP connect-src explicitly allows:
 #   - https://login.microsoftonline.com (MSAL / Entra ID auth redirect)
 #   - https://*.in.applicationinsights.azure.com (App Insights telemetry ingest)
+#   - https://*.stats.monitor.azure.com (App Insights SDK regional config
+#     fetch — see issue #160)
 #   - https://js.monitor.azure.com (App Insights SDK CDN snippets)
 # The img-src allows https://graph.microsoft.com because the SPA fetches
 # the signed-in user's profile photo from Microsoft Graph. Add any new
 # external origin that the SPA or telemetry stack talks to here, otherwise
 # the browser will block the request after deployment.
+#
+# Issue #160: the browser SDK fetches its regional configuration from
+# https://<region>-data.stats.monitor.azure.com/cfg/v1.json (for an EU
+# region: https://eu-data.stats.monitor.azure.com/cfg/v1.json). Without
+# that origin in connect-src the browser refused the request before it
+# left the page and logged two error-level console messages on EVERY
+# route. The wildcard covers every regional prefix (eu-, us-, ...).
 _SECURITY_HEADERS_CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
     "connect-src 'self' https://login.microsoftonline.com "
-    "https://*.in.applicationinsights.azure.com https://js.monitor.azure.com; "
+    "https://*.in.applicationinsights.azure.com "
+    "https://*.stats.monitor.azure.com https://js.monitor.azure.com; "
     "img-src 'self' data: https://graph.microsoft.com; "
     "style-src 'self' 'unsafe-inline'; "
     "frame-ancestors 'none'"

@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from contextlib import contextmanager
 from unittest.mock import patch, MagicMock, mock_open
+import fnmatch
 import pytest
 import json
 import os
@@ -1174,6 +1175,7 @@ class TestSecurityHeadersMiddleware:
             "'self'",
             "https://login.microsoftonline.com",
             "https://*.in.applicationinsights.azure.com",
+            "https://*.stats.monitor.azure.com",
             "https://js.monitor.azure.com",
         )
         assert _directive_has_all(
@@ -1182,6 +1184,53 @@ class TestSecurityHeadersMiddleware:
             "data:",
             "https://graph.microsoft.com",
         )
+
+    def test_csp_connect_src_allows_app_insights_config_origin(self):
+        """Issue #160 — the App Insights SDK's regional config fetch must
+        not be blocked by our own CSP.
+
+        The browser SDK (``@microsoft/applicationinsights-web``) fetches
+        its regional configuration from
+        ``https://<region>-data.stats.monitor.azure.com/cfg/v1.json``; for
+        an EU region that is
+        ``https://eu-data.stats.monitor.azure.com/cfg/v1.json``. The
+        connect-src directive listed only the telemetry ingest host, so the
+        browser refused that request and logged two error-level console
+        messages on every route of the deployed app.
+
+        The assertion is made against the *host* and not against the CSP
+        token, because what matters is that the browser's own host
+        matching accepts the request URL: a wildcard source has to be
+        checked the way a browser checks it, not by string equality with
+        whichever token happens to sit in the header.
+        """
+        csp = client.get("/health").headers["content-security-policy"]
+
+        # The wildcard source itself must be present ...
+        assert _directive_has_all(
+            csp, "connect-src", "https://*.stats.monitor.azure.com",
+        )
+
+        # ... and it must actually match the host the SDK uses.
+        assert _csp_host_allowed(
+            csp, "connect-src", "eu-data.stats.monitor.azure.com",
+        ), (
+            "connect-src must permit the App Insights SDK's regional "
+            "config host (issue #160). Otherwise the browser blocks "
+            "https://eu-data.stats.monitor.azure.com/cfg/v1.json and "
+            "logs a CSP error on every page load."
+        )
+
+        # The other App Insights origins must keep working.
+        assert _csp_host_allowed(
+            csp, "connect-src", "westeurope-5.in.applicationinsights.azure.com",
+        )
+        assert _csp_host_allowed(csp, "connect-src", "js.monitor.azure.com")
+
+        # Negative control: connect-src is still an allow-list, not a
+        # blanket allow. A helper that always returned True would make
+        # the assertions above meaningless.
+        assert not _csp_host_allowed(csp, "connect-src", "evil.example.com")
 
     def test_csp_script_src_rejects_inline_and_hashes(self):
         """Issue #145: ``script-src`` must stay ``'self'`` only — no
@@ -1659,6 +1708,37 @@ def _csp_sources(csp: str, directive: str) -> list[str]:
                 return []
             return parts[1].split()
     return []
+
+
+def _csp_host_allowed(csp: str, directive: str, host: str) -> bool:
+    """Return ``True`` iff ``host`` is permitted by ``directive``.
+
+    Mirrors how a browser matches a CSP host-source against the host of
+    an outgoing request: an exact source has to equal the host, and a
+    wildcard source (``*.example.com``) matches any host below that
+    domain. Only ``https`` (or scheme-less) sources are considered,
+    because the request under test is an https one.
+
+    The comparison happens on hosts — no scheme, no path — so
+    ``https://*.stats.monitor.azure.com`` matches
+    ``eu-data.stats.monitor.azure.com``.
+    """
+    for source in _csp_sources(csp, directive):
+        if source == "'self'":
+            # 'self' only covers the app's own origin, which is not
+            # what this helper asks about.
+            continue
+        scheme, separator, remainder = source.partition("://")
+        if separator:
+            if scheme.lower() != "https":
+                continue
+            candidate = remainder.split("/")[0].split(":")[0]
+        else:
+            # A bare host source (no scheme restriction).
+            candidate = source
+        if fnmatch.fnmatchcase(host, candidate):
+            return True
+    return False
 
 
 def _directive_has_all(csp: str, directive: str, *expected: str) -> bool:
