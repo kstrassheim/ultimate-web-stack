@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Derive the telemetry origins the Application Insights browser SDK
- * actually contacts.
+ * contacts, from the *installed* package.
  *
  * Issue #166: the app's Content-Security-Policy blocked the SDK's own
  * configuration fetch (`https://eu-data.stats.monitor.azure.com/cfg/v1.json`)
@@ -11,16 +11,33 @@
  *
  * This module reads the *installed* SDK package
  * (`@microsoft/applicationinsights-web`) and extracts the telemetry hosts
- * it references, so the CSP can be checked against what the SDK really
- * uses. The SDK names:
+ * it references, split by where the reference was found:
  *
- *   - the CDN it loads its dynamic configuration from
- *     (`https://js.monitor.azure.com/scripts/b/ai.config.1.cfg.json`),
- *   - the SDK-Stats configuration host, un-prefixed
- *     (`https://data.stats.monitor.azure.com/cfg/v1.json`) — the host the
- *     CDN configuration actually points at,
- *   - the same host with the regional prefix the SDK inserts for an EU
- *     data-boundary region (`https://eu-data.stats.monitor.azure.com/...`).
+ *   - `runtimeOrigins` — hosts that appear as literals in the package's
+ *     JavaScript. There is exactly one: the CDN the SDK loads its
+ *     dynamic configuration from
+ *     (`https://js.monitor.azure.com/scripts/b/ai.config.1.cfg.json`).
+ *   - `documentedOrigins` — hosts that appear in the package's TypeScript
+ *     declarations: the SDK-Stats configuration host
+ *     (`https://data.stats.monitor.azure.com/cfg/v1.json`) and the
+ *     EU-prefixed variant the SDK requests for an EU data-boundary
+ *     region (`https://eu-data.stats.monitor.azure.com/cfg/v1.json`).
+ *
+ * Why the config host is not a runtime literal: at run time the SDK does
+ * not hard-code it. It takes the stats configuration URL from the CDN's
+ * dynamic configuration (`stats.cfgUrl`) and inserts the `eu-` prefix in
+ * front of the host itself when the App Insights endpoint sits in an EU
+ * data-boundary region (`getStatsCfgUrl` in the SDK's core package). The
+ * host is therefore documented in the package's typings, and the exact
+ * URL used at run time comes from the CDN.
+ *
+ * The honest limitation, stated here so nobody over-trusts this module:
+ * it detects an SDK bump and any host change that shows up in the
+ * installed package — it can NOT see a CDN-side change of the dynamic
+ * configuration, because that file is fetched at run time and is not part
+ * of the package. The e2e spec checks the CSP against the header the real
+ * backend serves, and the comment next to the CSP in backend/main.py
+ * records the rule for a human to re-check.
  *
  * The telemetry ingest host (`<region>.in.applicationinsights.azure.com`)
  * is NOT derived here: it comes from the App Insights connection string,
@@ -51,6 +68,9 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 /** Suffixes worth scanning for endpoint literals. */
 const SCANNED_SUFFIXES = ['.js', '.mjs', '.d.ts', '.ts'];
 
+/** Suffixes of files that carry runnable code (as opposed to typings). */
+const RUNTIME_SUFFIXES = ['.js', '.mjs'];
+
 /**
  * A telemetry host the SDK references.
  *
@@ -77,6 +97,7 @@ function sdkPackagePath(root) {
  * @param {string} [root] the frontend directory (defaults to this file's
  *   parent directory).
  * @returns {Promise<{sdkVersion: string, origins: string[],
+ *   runtimeOrigins: string[], documentedOrigins: string[],
  *   configHost: string|null, prefixedConfigHosts: string[]}>}
  */
 async function deriveTelemetryOrigins(root = frontendRoot) {
@@ -92,15 +113,18 @@ async function deriveTelemetryOrigins(root = frontendRoot) {
     );
   }
 
-  const hosts = new Set();
+  const runtimeHosts = new Set();
+  const documentedHosts = new Set();
   for (const file of await collectSourceFiles(packagePath)) {
     const contents = await readFile(file, 'utf8');
+    const isRuntime = RUNTIME_SUFFIXES.some((suffix) => file.endsWith(suffix));
     for (const match of contents.matchAll(HOST_PATTERN)) {
-      hosts.add(match[1].toLowerCase());
+      const host = match[1].toLowerCase();
+      (isRuntime ? runtimeHosts : documentedHosts).add(host);
     }
   }
 
-  const origins = [...hosts].sort();
+  const origins = [...new Set([...runtimeHosts, ...documentedHosts])].sort();
   const configHosts = origins.filter((host) => host.endsWith('.stats.monitor.azure.com'));
 
   // The SDK requests the un-prefixed host and inserts a regional prefix in
@@ -117,6 +141,8 @@ async function deriveTelemetryOrigins(root = frontendRoot) {
   return {
     sdkVersion: manifest.version,
     origins,
+    runtimeOrigins: [...runtimeHosts].sort(),
+    documentedOrigins: [...documentedHosts].sort(),
     configHost,
     prefixedConfigHosts,
   };

@@ -1247,20 +1247,42 @@ class TestSecurityHeadersMiddleware:
         (``eu-data.stats.monitor.azure.com``) and leaves it un-prefixed
         everywhere else.
 
-        A CSP that lists only the prefixed form therefore blocks the very
-        same request in every non-EU deployment — and because a CSP
-        wildcard does not match the apex host, the un-prefixed form needs
-        an entry of its own.
+        How the two entries relate: a CSP wildcard source matches every
+        host BELOW its domain, so ``https://*.stats.monitor.azure.com``
+        already matches ``data.stats.monitor.azure.com``,
+        ``eu-data.stats.monitor.azure.com`` and every other regional
+        variant — but not the bare apex ``stats.monitor.azure.com``. The
+        explicit ``https://data.stats.monitor.azure.com`` entry is kept on
+        purpose: it names the exact host the SDK requests, so the policy
+        stays readable and does not depend on the reader knowing the
+        wildcard rule.
+
+        The assertions below therefore come in two kinds: the *effect*
+        (the host is permitted) and the *policy* (the entries are
+        listed). The effect alone would still pass if the explicit entry
+        were dropped — the wildcard would carry it — so the policy
+        assertions are the ones that pin this change.
         """
         csp = client.get("/health").headers["content-security-policy"]
 
-        # The un-prefixed host the CDN configuration names ...
+        # Policy: the config host is listed explicitly, next to the
+        # wildcard that covers its regional variants.
+        assert _directive_has_all(
+            csp, "connect-src",
+            "https://data.stats.monitor.azure.com",
+            "https://*.stats.monitor.azure.com",
+        ), (
+            "connect-src must list the App Insights SDK config host "
+            "explicitly and the wildcard that covers its regional "
+            "variants (issue #166)"
+        )
+
+        # Effect: the un-prefixed host the CDN configuration names ...
         assert _csp_host_allowed(
             csp, "connect-src", "data.stats.monitor.azure.com",
         ), (
             "connect-src must permit the un-prefixed App Insights SDK "
-            "config host (issue #166). A wildcard source does not match "
-            "the apex host, so it needs an explicit entry."
+            "config host (issue #166)."
         )
 
         # ... the EU-prefixed form the dev deployment requests ...
@@ -1320,6 +1342,19 @@ class TestSecurityHeadersMiddleware:
             f"{pinned!r} while backend/main.py still documents "
             f"{main._APP_INSIGHTS_SDK_VERSION_RANGE!r} — re-check the "
             "connect-src origins against the new SDK (issue #166)"
+        )
+
+        # The SDK-Stats configuration fetch — the request this CSP is
+        # built around — only exists from 3.4.4 on. A range whose floor
+        # is below that still permits a version that never contacts the
+        # config host, so the floor itself has to be checked too.
+        floor = tuple(
+            int(part) for part in pinned.lstrip("^").split(".")[:3]
+        )
+        assert floor >= (3, 4, 4), (
+            f"the App Insights SDK pin {pinned!r} still allows versions "
+            "without the SDK-Stats configuration fetch (added in 3.4.4) "
+            "— raise the floor of the range (issue #166)"
         )
 
     def test_csp_script_src_rejects_inline_and_hashes(self):

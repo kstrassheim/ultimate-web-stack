@@ -34,7 +34,7 @@ from common.config import tfconfig, origins, mock_mode_active
 #   - https://login.microsoftonline.com (MSAL / Entra ID auth redirect)
 #   - https://*.in.applicationinsights.azure.com (App Insights telemetry ingest)
 #   - https://data.stats.monitor.azure.com (App Insights SDK stats config
-#     fetch, un-prefixed host — see issue #166)
+#     fetch — the exact host the SDK requests, issue #166)
 #   - https://*.stats.monitor.azure.com (the same host with the regional
 #     prefix the SDK inserts, e.g. eu-data.stats.monitor.azure.com)
 #   - https://js.monitor.azure.com (App Insights SDK CDN snippets and the
@@ -56,17 +56,24 @@ from common.config import tfconfig, origins, mock_mode_active
 # (https://js.monitor.azure.com/scripts/b/ai.config.1.cfg.json), which
 # names the UN-prefixed host https://data.stats.monitor.azure.com. The
 # SDK inserts the regional prefix ("eu-" for an EU data-boundary region)
-# in front of it. A CSP that allows only the prefixed form therefore
-# works for an EU deployment and blocks the very same request everywhere
-# else — and a CSP wildcard does not match the apex host, so the
-# un-prefixed form needs an entry of its own. Both forms are listed.
+# in front of it.
+#
+# How the two config-host entries relate: a CSP wildcard source matches
+# every host BELOW its domain, so https://*.stats.monitor.azure.com
+# matches data.stats.monitor.azure.com, eu-data.stats.monitor.azure.com
+# and every other regional variant — but NOT the bare apex
+# stats.monitor.azure.com. The wildcard therefore already covers the
+# config host in every region; the explicit
+# https://data.stats.monitor.azure.com entry is kept on purpose, so the
+# exact host the SDK requests is visible in the policy and the rule does
+# not depend on the reader knowing how wildcard matching works.
 #
 # The origins above were checked against the browser SDK pinned in
 # frontend/package.json. backend/main_test.py fails when the pinned
 # version and the constants below drift apart, so bumping the SDK forces
 # a re-check of this list.
 _APP_INSIGHTS_SDK_PACKAGE = "@microsoft/applicationinsights-web"
-_APP_INSIGHTS_SDK_VERSION_RANGE = "^3.4.3"
+_APP_INSIGHTS_SDK_VERSION_RANGE = "^3.4.4"
 _SECURITY_HEADERS_CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
