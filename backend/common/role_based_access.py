@@ -4,6 +4,43 @@ from fastapi import HTTPException
 from typing import List, Callable
 from common.log import logger  # Make sure logger is imported
 
+
+def granted_roles(token) -> List[str]:
+    """Return the roles the caller was granted, lower-cased.
+
+    This is the single place that answers "which roles does this caller
+    hold?". Both the :func:`required_roles` decorator and the handlers
+    that need to decide *what* to return (rather than whether to answer
+    at all) read the roles through it, so the two can never disagree.
+
+    Two rules apply, both inherited from the decorator:
+
+    * A token without a ``roles`` attribute carries no roles. The
+      decorator rejects such a token outright; for a handler that only
+      uses the roles to *narrow* its response, "no roles" has to mean
+      "no elevated access" - i.e. fail closed.
+    * Under the development mock scheme the roles the mock itself
+      issued are authoritative: a role attribute on the token can
+      never widen them (issue #162). The mock hands those over in
+      ``mock_issued_roles``.
+
+    Args:
+        token: The request token (or any object carrying the claims).
+
+    Returns:
+        The granted roles, lower-cased. Empty when the caller holds none.
+    """
+    roles = getattr(token, "roles", None)
+    if roles is None:
+        return []
+
+    issued_roles = getattr(token, "mock_issued_roles", None)
+    if isinstance(issued_roles, (list, tuple)):
+        roles = issued_roles
+
+    return [str(role).lower() for role in roles]
+
+
 def required_roles(required_roles: List[str], check_all: bool = False):
     def decorator(func: Callable):
         @functools.wraps(func)
@@ -16,8 +53,7 @@ def required_roles(required_roles: List[str], check_all: bool = False):
                 logger.error(http_ex)
                 raise http_ex
                 
-            roles = getattr(token, "roles", None)
-            if roles is None:
+            if getattr(token, "roles", None) is None:
                 http_ex = HTTPException(status_code=403, detail="Roles are missing in the token")
                 logger.error(http_ex)
                 raise http_ex
@@ -28,11 +64,9 @@ def required_roles(required_roles: List[str], check_all: bool = False):
             # server-side identity table and hands the granted roles over
             # in `mock_issued_roles`, so a forged payload claiming "Admin"
             # stops at the token and never reaches this gate (issue #162).
-            issued_roles = getattr(token, "mock_issued_roles", None)
-            if isinstance(issued_roles, (list, tuple)):
-                roles = issued_roles
-
-            normalized_roles = [role.lower() for role in roles]
+            # `granted_roles` applies that precedence, so the decorator and
+            # the handlers that read the roles directly agree by construction.
+            normalized_roles = granted_roles(token)
             normalized_required_roles = [role.lower() for role in required_roles]
             
             # Check if user has required roles

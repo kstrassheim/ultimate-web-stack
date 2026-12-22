@@ -1332,3 +1332,141 @@ class TestWebSocketExceptionBranchGaps:
         await worldline_status_websocket_endpoint(mock_ws)
 
         mock_manager.disconnect.assert_not_called()
+
+
+class TestWorldlineHistoryRoleGate:
+    """Issue #165: `/worldline-history` must not hand out the experiment
+    records to a caller without the `Admin` role.
+
+    The endpoint feeds the Dashboard's worldline chart. The *aggregate*
+    numbers it returns are not admin-only - every authenticated user may
+    see them (the same is true of `/worldline-status`). The per-experiment
+    body, however, is the very same data the `/lab-experiments` routes
+    gate behind the `Admin` role: name, description, status, creator,
+    collaborators and results of every experiment in the lab.
+
+    The handler copied every field of every experiment into the response
+    for any authenticated caller, so a signed-in `ReadOnly` tenant user
+    could read the complete experiment corpus - and the Dashboard even
+    rendered it into the chart tooltip. These tests pin the role policy:
+    the experiment body only goes to Admins, everybody else gets the
+    aggregate history.
+    """
+
+    EXPERIMENT = {
+        "id": "FG-01",
+        "name": "Phone Microwave",
+        "description": "A microwave that sends text messages to the past",
+        "status": "completed",
+        "creator_id": "Rintaro Okabe",
+        "collaborators": ["Kurisu Makise"],
+        "results": "Successfully sent messages to the past",
+        "world_line_change": 0.337192,
+        "timestamp": "2025-04-07T12:00:00.000Z",
+    }
+
+    # The fields that must never reach a caller without the Admin role.
+    ADMIN_ONLY_FIELDS = ("name", "description", "creator_id", "collaborators", "results")
+
+    @staticmethod
+    def _client_for(token):
+        """A TestClient whose security dependency resolves to `token`."""
+        test_app = FastAPI()
+
+        async def override_security_dependency():
+            return token
+
+        test_app.dependency_overrides[azure_scheme] = override_security_dependency
+        test_app.include_router(future_gadget_api_router)
+        return TestClient(test_app)
+
+    @staticmethod
+    def _fake_worldline_status(*args, **kwargs):
+        """A fresh status dict per call - the handler mutates what it gets."""
+        return {
+            "current_worldline": 1.337192,
+            "base_worldline": 1.0,
+            "total_divergence": 0.337192,
+            "experiment_count": 1,
+            "closest_reading": {
+                "value": 1.382733,
+                "status": "beta",
+                "recorded_by": "Suzuha Amane",
+                "notes": "Beta worldline variant",
+                "distance": 0.045541,
+            },
+        }
+
+    def _history_for(self, token):
+        """Call the endpoint with `token` and return (response, body)."""
+        with patch(
+            "api.future_gadget_api.fgl_service.get_all_experiments",
+            return_value=[self.EXPERIMENT],
+        ), patch(
+            "api.future_gadget_api.fgl_service.get_all_divergence_readings",
+            return_value=[],
+        ), patch(
+            "api.future_gadget_api.calculate_worldline_status",
+            side_effect=self._fake_worldline_status,
+        ):
+            response = self._client_for(token).get(f"{API_PREFIX}/worldline-history")
+            return response, response.json()
+
+    def test_a_non_admin_gets_the_aggregate_history_without_the_experiment_body(self):
+        """A ReadOnly user gets the numbers - and nothing of the records."""
+        response, body = self._history_for(SimpleNamespace(roles=["User"]))
+
+        assert response.status_code == 200
+        # The history itself is still there: the base state plus one state
+        # per experiment.
+        assert len(body) == 2
+        assert body[0]["current_worldline"] == 1.337192
+        assert body[1]["current_worldline"] == 1.337192
+
+        # ... but no experiment body.
+        assert body[1]["added_experiment"] is None
+
+        raw = response.text
+        for field in self.ADMIN_ONLY_FIELDS:
+            assert field not in raw
+        assert "Phone Microwave" not in raw
+        assert "A microwave that sends text messages to the past" not in raw
+        assert "Rintaro Okabe" not in raw
+        assert "Successfully sent messages to the past" not in raw
+
+    def test_an_admin_still_gets_the_experiment_body(self):
+        """The admin surface keeps working: the body is unchanged."""
+        response, body = self._history_for(SimpleNamespace(roles=["Admin"]))
+
+        assert response.status_code == 200
+        added = body[1]["added_experiment"]
+        assert added["name"] == "Phone Microwave"
+        assert added["description"] == "A microwave that sends text messages to the past"
+        assert added["creator_id"] == "Rintaro Okabe"
+        assert added["collaborators"] == ["Kurisu Makise"]
+        assert added["results"] == "Successfully sent messages to the past"
+        assert added["status"] == "completed"
+        assert added["world_line_change"] == 0.337192
+
+    def test_a_token_without_a_roles_claim_gets_no_experiment_body(self):
+        """Fail closed: a token we cannot read roles from gets nothing."""
+        token = SimpleNamespace()
+        response, body = self._history_for(token)
+
+        assert response.status_code == 200
+        assert body[1]["added_experiment"] is None
+
+    def test_the_mock_issued_roles_win_over_the_token_attribute(self):
+        """The mock scheme's server-issued roles are authoritative.
+
+        The mock auth scheme resolves the caller against its own identity
+        table and hands the granted roles over in `mock_issued_roles`
+        (issue #162). A token attribute claiming `Admin` must not widen
+        them - so the experiment body stays away from that caller.
+        """
+        token = SimpleNamespace(roles=["Admin"], mock_issued_roles=["User"])
+        response, body = self._history_for(token)
+
+        assert response.status_code == 200
+        assert body[1]["added_experiment"] is None
+        assert "Phone Microwave" not in response.text

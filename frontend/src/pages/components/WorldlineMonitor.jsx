@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Card, Table, Badge, Row, Col, Form, InputGroup, Button, Alert } from 'react-bootstrap';
 import { useMsal } from '@azure/msal-react';
+import { useAuth } from '@/auth/AuthContext';
 import EChart from '@/components/EChart';
 import { 
   getWorldlineStatus, 
@@ -41,6 +42,14 @@ const getStatusColor = (status) => {
 
 const WorldlineMonitor = () => {
   const { instance } = useMsal();
+  // Issue #165: the experiment records behind /worldline-history are the
+  // same data the /lab-experiments routes gate behind the Admin role, so
+  // the backend only hands them to Admins. The UI keeps the same rule:
+  // a non-admin never sees an experiment's name, creator, status,
+  // description or results in the chart tooltip - even if the API ever
+  // answered with them.
+  const { hasRole } = useAuth();
+  const canSeeExperimentDetails = hasRole('admin');
   const [worldlineStatus, setWorldlineStatus] = useState(null);
   const [worldlineHistory, setWorldlineHistory] = useState([]);
   const [readings, setReadings] = useState([]);
@@ -322,8 +331,11 @@ const WorldlineMonitor = () => {
         `;
       }
       
-      // The API may leave out the experiment details
-      const experiment = worldlineHistory[dataIndex].added_experiment;
+      // The API may leave out the experiment details - and it does for
+      // every caller without the Admin role (issue #165).
+      const experiment = canSeeExperimentDetails
+        ? worldlineHistory[dataIndex].added_experiment
+        : null;
       const change = currentValue - worldlineValues[dataIndex - 1];
       const changeDisplay = (change >= 0 ? '+' : '') + change.toFixed(6);
       
@@ -425,7 +437,7 @@ const WorldlineMonitor = () => {
         }
       }]
     };
-  }, [worldlineHistory, readings]);
+  }, [worldlineHistory, readings, canSeeExperimentDetails]);
 
   return (
     <div data-testid="worldline-monitor" className="worldline-monitor">
@@ -538,6 +550,11 @@ const WorldlineMonitor = () => {
               </Button>
             </Card.Header>
             <Card.Body className="worldline-history">
+              {!canSeeExperimentDetails && (
+                <div className="small text-muted mb-3" data-testid="experiment-details-admin-only">
+                  Experiment details are available to Admin users only.
+                </div>
+              )}
               {worldlineHistory.length > 0 ? (
                 <div>
                   <div className="worldline-progression mb-4">
