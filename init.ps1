@@ -2,10 +2,15 @@
 $ErrorActionPreference = 'Stop'
 
 
-Write-Host "Initializing Terraform"
-# Uncomment if needed
-terraform init
-.\apply.cmd
+# This repository is managed by OpenTofu: the state is encrypted with the
+# OpenTofu azure_vault key provider, which HashiCorp Terraform cannot read,
+# and `terraform init` would rewrite the provider addresses in
+# .terraform.lock.hcl to registry.terraform.io. Use tofu, and the repo's own
+# entry point (tofu_apply.cmd) which applies and copies output.json into
+# frontend\ and backend\.
+Write-Host "Initializing OpenTofu"
+tofu init
+.\tofu_apply.cmd
 
 # TODO check for az login
 Write-Host "Initializing Frontend"
