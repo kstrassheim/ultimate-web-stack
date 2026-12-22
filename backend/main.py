@@ -27,6 +27,10 @@ load_dotenv()
 # Import config early so we can gate /docs, /redoc, /openapi.json
 # in non-dev environments (see issue #95) at FastAPI construction time.
 from common.config import tfconfig, origins, mock_mode_active
+# Self-hosted API documentation pages (issue #172). FastAPI's own /docs and
+# /redoc pages depend on a CDN and on an inline script, both of which the
+# app's own CSP (issue #98) blocks - see api_docs.py.
+from api_docs import register_api_docs
 
 # Security headers applied to every HTTP response (issue #98).
 #
@@ -221,11 +225,31 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    docs_url="/docs" if is_dev else None,
-    redoc_url="/redoc" if is_dev else None,
+    # FastAPI's own /docs and /redoc pages are not used (issue #172):
+    # they load Swagger UI / ReDoc from cdn.jsdelivr.net and inline a
+    # bootstrap script, and the app's own Content-Security-Policy
+    # (issue #98) allows `script-src 'self'` only - so the browser
+    # blocked every asset and the page rendered blank.
+    #
+    # The pages are registered by `register_api_docs` right below, with
+    # every asset served from the app's own origin. The CSP therefore
+    # stays exactly as strict as it is for the SPA.
+    docs_url=None,
+    redoc_url=None,
     openapi_url="/openapi.json" if is_dev else None,
     lifespan=lifespan,
 )
+
+# The API documentation pages (/docs, /docs/oauth2-redirect, /redoc and
+# the Swagger UI / ReDoc assets) are dev-only, exactly like the OpenAPI
+# schema itself (issue #95). Outside dev nothing is registered, so the
+# discovery surface stays closed.
+if is_dev:
+    register_api_docs(
+        app,
+        openapi_url=app.openapi_url or "/openapi.json",
+        title=app.title,
+    )
 
 from common.log import log_azure_exporter
 

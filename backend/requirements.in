@@ -25,6 +25,19 @@ opencensus-ext-azure==1.1.15
 opencensus-ext-fastapi==0.1.0
 # print console
 rich==15.0.0
+# Self-hosted API documentation assets (issue #172).
+#
+# FastAPI's built-in /docs and /redoc pages load Swagger UI / ReDoc from
+# cdn.jsdelivr.net and emit an inline bootstrap script. The app's own
+# Content-Security-Policy (issue #98) allows `script-src 'self'` and
+# nothing else, so the browser blocked every one of those assets and the
+# page rendered blank.
+#
+# This package bundles the very files FastAPI's "self-hosting the
+# JavaScript and CSS for docs" guide tells you to host yourself, so the
+# app can serve them from its own origin - which keeps the CSP strict.
+# It pulls in no runtime dependencies of its own.
+fastapi-offline==1.7.7
 debugpy==1.8.23
 #testing
 pytest==9.2.0
