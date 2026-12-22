@@ -11,8 +11,18 @@ The mock no longer takes authorization input from the token:
 
 * the token payload is decoded **without** signature verification and is
   used only as a lookup key into the table below, and
-* the roles the request is granted come from this table, so a caller can
-  never mint a role the mock did not itself issue.
+* the roles the request is granted come from this table, so a payload
+  cannot invent a role - it can only name one of the mock identities the
+  app already knows.
+
+What that does and does not buy: the identities below are the development
+identities the frontend mock ships, so their names are not secret. The
+security boundary of the mock is therefore *locality*, not token secrecy -
+the scheme only serves clients on the machine the backend runs on, and it
+is only installed when the developer opted in explicitly (see
+:mod:`common.auth`). A remote caller can neither reach the scheme nor
+mint a role in it; a caller that already runs code on the machine could
+name an identity, but it could equally well read the source.
 
 The table mirrors the mock identities the frontend ships in
 ``frontend/mock/accounts.js`` (the mock MSAL mints one token per entry).

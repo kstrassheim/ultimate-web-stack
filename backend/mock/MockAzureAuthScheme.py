@@ -19,8 +19,8 @@ class MockAzureAuthScheme:
     2. **Server-issued roles.** The token is not trusted for authorization:
        it is only a lookup key into the mock identity table
        (:mod:`mock.mock_identity`), and the roles that come back are the
-       ones the mock itself issues. A forged payload cannot mint an
-       ``Admin`` role.
+       ones the mock itself issues. A payload cannot invent a role - it can
+       only name one of the mock identities the app knows.
 
     The scheme is only installed when the backend runs in the dev
     environment *and* both ``MOCK=true`` and ``ALLOW_INSECURE_MOCK_AUTH=true``
