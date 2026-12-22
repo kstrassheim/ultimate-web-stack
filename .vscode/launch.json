@@ -41,9 +41,12 @@
                 "--port",
                 "8000"
             ],
-            // Here we set MOCK=true so your code will use the mock auth
+            // Here we set MOCK=true so your code will use the mock auth.
+            // The mock auth scheme also needs the second, explicit opt-in
+            // (issue #162) - it only ever serves clients on this machine.
             "env": {
-                "MOCK": "true"
+                "MOCK": "true",
+                "ALLOW_INSECURE_MOCK_AUTH": "true"
             }
         },
         {

@@ -1,6 +1,7 @@
 from fastapi import WebSocket, WebSocketDisconnect, HTTPException
 from jwt import InvalidTokenError
-from common.auth import verify_token
+from common.auth import verify_token, mock_auth_active
+from common.local_client import client_host, is_loopback_host
 from typing import List, Optional
 from common.log import logger
 import asyncio
@@ -48,6 +49,24 @@ class ConnectionManager:
     # Connect authenticated - now validating receiver roles
     async def auth_connect(self, websocket: WebSocket):
         await websocket.accept()
+
+        # The WebSocket handshake authenticates out of band (the client sends
+        # a token in its first frame), so it never passes through the mock
+        # auth scheme. It therefore needs the same loopback-only guard the
+        # scheme applies: the mock identities are a development convenience
+        # and must not be usable from a remote host (issue #162).
+        if mock_auth_active:
+            host = client_host(getattr(websocket, "client", None))
+            if not is_loopback_host(host):
+                logger.warning(
+                    f"WebSocket connection attempt from non-local client {host!r} "
+                    "rejected (mock authentication is loopback-only)"
+                )
+                await self._close_with_policy_violation(
+                    websocket,
+                    reason="Mock authentication is only available to local clients",
+                )
+                return
 
         registered = False
         try:

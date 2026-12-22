@@ -27,7 +27,12 @@ class FakeWebSocket:
         # Mirror Starlette's WebSocket.client (host, port) tuple so the
         # timeout-warning log path that uses websocket.client doesn't
         # AttributeError when run against this fake.
-        self.client = ("203.0.113.7", 54321)
+        #
+        # The peer is a loopback address on purpose: the mock auth scheme is
+        # loopback-only (issue #162), so a local peer is the only kind that
+        # gets as far as the auth frame. The remote-peer case has its own
+        # test (test_auth_connect_rejects_non_local_client).
+        self.client = ("127.0.0.1", 54321)
 
     async def accept(self):
         self.accepted = True
@@ -330,6 +335,40 @@ async def test_auth_connect_success(manager, monkeypatch, fake_websocket):
     assert fake_websocket in manager.active_connections
 
 @pytest.mark.asyncio
+async def test_auth_connect_rejects_non_local_client(manager, monkeypatch, fake_websocket):
+    """A peer that is not on the machine the backend runs on must be
+    rejected before the handshake (issue #162).
+
+    The WebSocket handshake authenticates out of band - the client sends a
+    token in its first frame - so it never passes through the mock auth
+    scheme. Without this guard a remotely reachable dev deployment would
+    accept mock identities over a WebSocket even though the HTTP routes
+    refuse them.
+    """
+    import common.socket
+
+    monkeypatch.setattr(common.socket, "mock_auth_active", True)
+    monkeypatch.setattr("common.socket.logger", DummyLogger())
+
+    # A peer on some other host (public address, LAN address, or a reverse
+    # proxy in front of the deployment).
+    fake_websocket.client = ("203.0.113.7", 54321)
+
+    async def _never_called():
+        raise AssertionError("the auth frame must not be read for a remote peer")
+
+    fake_websocket.receive_json = _never_called
+
+    await manager.auth_connect(fake_websocket)
+
+    assert fake_websocket.closed is not None
+    code, reason = fake_websocket.closed
+    assert code == 1008
+    assert "local clients" in reason
+    assert fake_websocket not in manager.active_connections
+
+
+@pytest.mark.asyncio
 async def test_auth_connect_fail_missing_token(manager, monkeypatch, fake_websocket):
     # Replace logger in common.socket with DummyLogger to avoid attribute errors.
     monkeypatch.setattr("common.socket.logger", DummyLogger())
@@ -612,7 +651,7 @@ async def test_auth_connect_timeout(manager, monkeypatch, fake_websocket):
     # log line must include the peer host:port so the warning is
     # actionable (issue #111 acceptance criterion).
     assert any("timed out" in w for w in warnings), warnings
-    assert any("203.0.113.7:54321" in w for w in warnings), warnings
+    assert any("127.0.0.1:54321" in w for w in warnings), warnings
 
 
 @pytest.mark.asyncio
@@ -954,6 +993,11 @@ async def test_auth_connect_timeout_with_non_subscriptable_client(manager, monke
 
     monkeypatch.setattr(common.socket, "logger", _CapturingLogger())
 
+    # The mock guard (loopback-only, issue #162) rejects a peer it cannot
+    # place before the handshake starts, so switch it off to reach the
+    # timeout path this test is about.
+    monkeypatch.setattr(common.socket, "mock_auth_active", False)
+
     # An int is not subscriptable -> client[0] raises TypeError.
     fake_websocket.client = 12345
 
@@ -1073,6 +1117,11 @@ async def test_auth_connect_timeout_without_client_attribute(manager, monkeypatc
             warnings.append(message)
 
     monkeypatch.setattr(common.socket, "logger", _CapturingLogger())
+
+    # The mock guard (loopback-only, issue #162) rejects a peer it cannot
+    # place before the handshake starts, so switch it off to reach the
+    # timeout path this test is about.
+    monkeypatch.setattr(common.socket, "mock_auth_active", False)
 
     # No client metadata at all.
     del fake_websocket.client

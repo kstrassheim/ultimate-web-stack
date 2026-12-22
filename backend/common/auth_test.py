@@ -42,6 +42,13 @@ def setup_mocks(monkeypatch):
     mock_config_module = MagicMock()
     mock_config_module.tfconfig = mock_config.tfconfig
     mock_config_module.mock_enabled = mock_config.mock_enabled
+    # Second opt-in for the insecure mock auth scheme (issue #162). Off by
+    # default so a test has to ask for the mock scheme explicitly.
+    mock_config_module.allow_insecure_mock_auth = False
+    # The master switch for the mock mode (mock config, mock database, mock
+    # auth scheme). Off by default, mirroring a deployment that never opted
+    # in.
+    mock_config_module.mock_mode_active = False
     
     # Insert our mocks into sys.modules
     monkeypatch.setitem(sys.modules, 'common.log', mock_log_module)
@@ -113,6 +120,8 @@ class TestAuthSchemeSelection:
         }
         mock_tfconfig._getitem_mock.side_effect = lambda key: mock_values.get(key, {"value": "default"})
         mock_config_module.mock_enabled = True
+        mock_config_module.allow_insecure_mock_auth = True
+        mock_config_module.mock_mode_active = True
         
         # Mock the MockAzureAuthScheme class
         mock_scheme_instance = MagicMock()
@@ -133,6 +142,70 @@ class TestAuthSchemeSelection:
             # Verify the azure_scheme is our mock instance
             assert common.auth.azure_scheme == mock_scheme_instance
     
+    def test_dev_environment_with_mocking_enabled_without_opt_in_uses_real_scheme(
+        self, setup_mocks, reset_auth_module
+    ):
+        """MOCK=true alone must NOT install the mock auth scheme (issue #162).
+
+        The dev deployment is reachable from the public internet, so a
+        single stray MOCK=true application setting must not be able to
+        turn it into an open API. Without the second, explicit opt-in the
+        real Entra scheme stays in place.
+        """
+        mock_tfconfig = setup_mocks['tfconfig']
+        mock_config_module = setup_mocks['config_module']
+
+        mock_values = {
+            "env": {"value": "dev"},
+            "client_id": {"value": "test-client-id"},
+            "tenant_id": {"value": "test-tenant-id"},
+            "oauth2_permission_scope_uri": {"value": "test-scope-uri"},
+            "oauth2_permission_scope": {"value": "test-scope"}
+        }
+        mock_tfconfig._getitem_mock.side_effect = lambda key: mock_values.get(key, {"value": "default"})
+        mock_config_module.mock_enabled = True
+        mock_config_module.allow_insecure_mock_auth = False
+        mock_config_module.mock_mode_active = False
+
+        mock_scheme_class = MagicMock()
+
+        with patch('fastapi_azure_auth.auth.SingleTenantAzureAuthorizationCodeBearer') as mock_azure_scheme, \
+             patch('mock.MockAzureAuthScheme.MockAzureAuthScheme', mock_scheme_class):
+            import common.auth
+
+            # The real scheme was installed ...
+            mock_azure_scheme.assert_called_once()
+            # ... and the insecure mock scheme was not.
+            mock_scheme_class.assert_not_called()
+            assert common.auth.mock_auth_active is False
+
+    def test_non_dev_environment_never_uses_the_mock_scheme(self, setup_mocks, reset_auth_module):
+        """Even with both opt-ins set, the mock scheme is dev-only."""
+        mock_tfconfig = setup_mocks['tfconfig']
+        mock_config_module = setup_mocks['config_module']
+
+        mock_values = {
+            "env": {"value": "prod"},
+            "client_id": {"value": "test-client-id"},
+            "tenant_id": {"value": "test-tenant-id"},
+            "oauth2_permission_scope_uri": {"value": "test-scope-uri"},
+            "oauth2_permission_scope": {"value": "test-scope"}
+        }
+        mock_tfconfig._getitem_mock.side_effect = lambda key: mock_values.get(key, {"value": "default"})
+        mock_config_module.mock_enabled = True
+        mock_config_module.allow_insecure_mock_auth = True
+        mock_config_module.mock_mode_active = True
+
+        mock_scheme_class = MagicMock()
+
+        with patch('fastapi_azure_auth.auth.SingleTenantAzureAuthorizationCodeBearer') as mock_azure_scheme, \
+             patch('mock.MockAzureAuthScheme.MockAzureAuthScheme', mock_scheme_class):
+            import common.auth
+
+            mock_azure_scheme.assert_called_once()
+            mock_scheme_class.assert_not_called()
+            assert common.auth.mock_auth_active is False
+
     def test_dev_environment_with_mocking_disabled_uses_real_scheme(self, setup_mocks, reset_auth_module):
         """Test that dev environment with mocking disabled uses the real scheme"""
         
@@ -224,6 +297,8 @@ def mock_path_config(setup_mocks, reset_auth_module_no_reload):
     }
     mock_tfconfig._getitem_mock.side_effect = lambda key: mock_values.get(key, {"value": "default"})
     mock_config_module.mock_enabled = True
+    mock_config_module.allow_insecure_mock_auth = True
+    mock_config_module.mock_mode_active = True
     with patch('mock.MockAzureAuthScheme.MockAzureAuthScheme'):
         import common.auth
     return common.auth
@@ -249,68 +324,112 @@ def real_path_config(setup_mocks, reset_auth_module_no_reload):
 
 
 class TestVerifyTokenMockPath:
-    """Tests for verify_token under MOCK=true (active in CI)."""
+    """Tests for verify_token under MOCK=true (active in CI).
 
-    def test_valid_jwt_with_all_claims_returns_claims(self, mock_path_config):
+    Since issue #162 the mock resolves the caller against the server-side
+    identity table: the token is only a lookup key, never an authorization
+    input, and the roles that come back are the ones the mock itself
+    issues. These tests pin that contract down - in particular that a
+    forged payload can no longer mint the Admin role.
+    """
+
+    # Identities from the mock identity table (backend/mock/mock_identity.py),
+    # which mirrors frontend/mock/accounts.js.
+    ADMIN_IDENTITY = "mad-scientist-id"
+    USER_IDENTITY = "mayushii-id"
+
+    def test_known_identity_returns_server_side_claims(self, mock_path_config):
+        token = _build_test_jwt({"sub": self.ADMIN_IDENTITY, "oid": self.ADMIN_IDENTITY})
+        claims = mock_path_config.verify_token(token)
+        assert claims["sub"] == self.ADMIN_IDENTITY
+        assert claims["roles"] == ["Admin"]
+        # The name comes from the server-side table, not from the token.
+        assert claims["name"] == "Rintaro Okabe"
+
+    def test_identity_is_resolved_from_the_sub_claim_too(self, mock_path_config):
+        """A token that only carries `sub` resolves to the same identity."""
+        token = _build_test_jwt({"sub": self.ADMIN_IDENTITY})
+        claims = mock_path_config.verify_token(token)
+        assert claims["sub"] == self.ADMIN_IDENTITY
+        assert claims["roles"] == ["Admin"]
+
+    def test_token_claims_cannot_widen_the_granted_roles(self, mock_path_config):
+        """A forged payload must not be able to mint a role (issue #162)."""
         token = _build_test_jwt({
-            "sub": "user-1",
-            "name": "Alice",
+            "sub": self.USER_IDENTITY,
+            "oid": self.USER_IDENTITY,
             "roles": ["Admin"],
         })
         claims = mock_path_config.verify_token(token)
-        assert claims["sub"] == "user-1"
-        assert claims["name"] == "Alice"
+        assert claims["roles"] == []
+
+    def test_forged_admin_role_is_rejected_by_the_role_check(self, mock_path_config):
+        """The forged Admin role does not satisfy an Admin-only route."""
+        from fastapi import HTTPException
+        token = _build_test_jwt({
+            "sub": self.USER_IDENTITY,
+            "oid": self.USER_IDENTITY,
+            "roles": ["Admin"],
+        })
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token(token, required_roles=["Admin"])
+        assert excinfo.value.status_code == 403
+
+    def test_admin_identity_passes_the_role_check(self, mock_path_config):
+        token = _build_test_jwt({"sub": self.ADMIN_IDENTITY, "oid": self.ADMIN_IDENTITY})
+        claims = mock_path_config.verify_token(token, required_roles=["Admin"])
         assert claims["roles"] == ["Admin"]
 
-    def test_valid_jwt_missing_sub_is_backfilled(self, mock_path_config):
-        token = _build_test_jwt({"name": "Bob", "roles": ["User"]})
-        claims = mock_path_config.verify_token(token)
-        assert claims["sub"] == "mock-subject-id"
-        assert claims["name"] == "Bob"
-        assert claims["roles"] == ["User"]
+    def test_unknown_identity_is_rejected(self, mock_path_config):
+        """An identity the mock never issued is rejected - there is no
+        'accept anything' fallback any more."""
+        from fastapi import HTTPException
+        token = _build_test_jwt({"sub": "attacker", "name": "Attacker", "roles": ["Admin"]})
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token(token)
+        assert excinfo.value.status_code == 401
 
-    def test_valid_jwt_missing_name_is_backfilled(self, mock_path_config):
-        token = _build_test_jwt({"sub": "u", "roles": ["User"]})
-        claims = mock_path_config.verify_token(token)
-        assert claims["name"] == "Mock User"
+    def test_non_jwt_token_is_rejected(self, mock_path_config):
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token("not-a-jwt")
+        assert excinfo.value.status_code == 401
 
-    def test_valid_jwt_missing_roles_is_backfilled(self, mock_path_config):
-        token = _build_test_jwt({"sub": "u", "name": "Bob"})
-        claims = mock_path_config.verify_token(token)
-        assert claims["roles"] == ["User"]
-
-    def test_invalid_jwt_falls_back_to_default_claims(self, mock_path_config):
-        # Not a JWT (no dots) -> falls through to the mock_claims branch
-        claims = mock_path_config.verify_token("not-a-jwt")
-        assert claims["sub"] == "mock-subject-id"
-        assert claims["mock_generated"] is True
+    def test_malformed_payload_is_rejected(self, mock_path_config):
+        from fastapi import HTTPException
+        import base64
+        bad_payload = base64.urlsafe_b64encode(b"not json at all").decode().rstrip("=")
+        token = f"header.{bad_payload}.signature"
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token(token)
+        assert excinfo.value.status_code == 401
 
     def test_role_check_any_passes(self, mock_path_config):
-        token = _build_test_jwt({"sub": "u", "name": "Alice", "roles": ["User"]})
+        token = _build_test_jwt({"sub": self.ADMIN_IDENTITY, "oid": self.ADMIN_IDENTITY})
         claims = mock_path_config.verify_token(token, required_roles=["Admin", "User"])
         assert claims is not None
 
     def test_role_check_any_fails_raises_403(self, mock_path_config):
         from fastapi import HTTPException
-        token = _build_test_jwt({"sub": "u", "name": "Alice", "roles": ["User"]})
+        token = _build_test_jwt({"sub": self.USER_IDENTITY, "oid": self.USER_IDENTITY})
         with pytest.raises(HTTPException) as excinfo:
             mock_path_config.verify_token(token, required_roles=["Admin"])
         assert excinfo.value.status_code == 403
 
     def test_role_check_all_passes(self, mock_path_config):
-        token = _build_test_jwt({"sub": "u", "name": "Alice", "roles": ["Admin", "User"]})
-        claims = mock_path_config.verify_token(token, required_roles=["Admin", "User"], check_all=True)
+        token = _build_test_jwt({"sub": self.ADMIN_IDENTITY, "oid": self.ADMIN_IDENTITY})
+        claims = mock_path_config.verify_token(token, required_roles=["Admin"], check_all=True)
         assert claims is not None
 
     def test_role_check_all_fails_when_missing_one(self, mock_path_config):
         from fastapi import HTTPException
-        token = _build_test_jwt({"sub": "u", "name": "Alice", "roles": ["Admin"]})
+        token = _build_test_jwt({"sub": self.USER_IDENTITY, "oid": self.USER_IDENTITY})
         with pytest.raises(HTTPException) as excinfo:
             mock_path_config.verify_token(token, required_roles=["Admin", "User"], check_all=True)
         assert excinfo.value.status_code == 403
 
     def test_role_check_is_case_insensitive(self, mock_path_config):
-        token = _build_test_jwt({"sub": "u", "name": "Alice", "roles": ["ADMIN"]})
+        token = _build_test_jwt({"sub": self.ADMIN_IDENTITY, "oid": self.ADMIN_IDENTITY})
         claims = mock_path_config.verify_token(token, required_roles=["admin"])
         assert claims is not None
 
@@ -331,15 +450,15 @@ class TestVerifyTokenMockPath:
              could observe.
         """
         token_with_roles = _build_test_jwt(
-            {"sub": "u", "name": "Alice", "roles": ["Admin"]}
+            {"sub": self.ADMIN_IDENTITY, "oid": self.ADMIN_IDENTITY}
         )
         token_without_roles = _build_test_jwt(
-            {"sub": "u", "name": "Bob", "roles": []}
+            {"sub": self.USER_IDENTITY, "oid": self.USER_IDENTITY}
         )
 
         # 1. Bare default still works.
         claims_default = mock_path_config.verify_token(token_with_roles)
-        assert claims_default["sub"] == "u"
+        assert claims_default["sub"] == self.ADMIN_IDENTITY
 
         # 2. Explicit ``None`` is equivalent to the default.
         claims_none = mock_path_config.verify_token(
@@ -351,8 +470,8 @@ class TestVerifyTokenMockPath:
         # return claims (no stored default list, no cross-call leakage).
         claims_a = mock_path_config.verify_token(token_without_roles)
         claims_b = mock_path_config.verify_token(token_without_roles)
-        assert claims_a["sub"] == "u"
-        assert claims_b["sub"] == "u"
+        assert claims_a["sub"] == self.USER_IDENTITY
+        assert claims_b["sub"] == self.USER_IDENTITY
 
     def test_default_required_roles_skips_role_check(self, mock_path_config):
         """Regression test for issue #110.
@@ -366,7 +485,7 @@ class TestVerifyTokenMockPath:
         is unchanged.
         """
         token = _build_test_jwt(
-            {"sub": "u", "name": "Alice", "roles": []}
+            {"sub": self.USER_IDENTITY, "oid": self.USER_IDENTITY}
         )
         # No role check happens — call must succeed even though the
         # token's roles would not satisfy any realistic required set.
@@ -470,39 +589,43 @@ class TestVerifyTokenRoleCheckGaps:
         assert claims["roles"] == ["Admin"]
 
     def test_mock_path_non_jwt_token_with_required_roles(self, mock_path_config):
-        """Non-JWT token + required roles -> role check on mock_claims."""
-        claims = mock_path_config.verify_token("not-a-jwt", required_roles=["User"])
-        assert claims["roles"] == ["User"]
-        assert claims["mock_generated"] is True
+        """A non-JWT token is rejected - the mock no longer falls back to a
+        default user, which would authenticate an unknown caller."""
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token("not-a-jwt", required_roles=["User"])
+        assert excinfo.value.status_code == 401
 
     def test_mock_path_undecodable_jwt_with_required_roles(self, mock_path_config):
-        """A 3-part token whose payload is not JSON falls back to default
-        claims, and the role check still runs on those defaults."""
+        """A 3-part token whose payload is not JSON is rejected as well."""
         import base64
+        from fastapi import HTTPException
         bad_payload = base64.urlsafe_b64encode(b"not json at all").decode().rstrip("=")
         token = f"header.{bad_payload}.signature"
-        claims = mock_path_config.verify_token(token, required_roles=["User"])
-        assert claims["sub"] == "mock-subject-id"
-        assert claims["mock_generated"] is True
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token(token, required_roles=["User"])
+        assert excinfo.value.status_code == 401
 
     def test_mock_path_undecodable_jwt_role_check_failure_raises_403(self, mock_path_config):
-        """Same fallback path, but with a role the default claims lack."""
+        """An undecodable token is rejected with 401 - the role check is
+        never reached, because there is no caller to check."""
         import base64
         from fastapi import HTTPException
         bad_payload = base64.urlsafe_b64encode(b"not json at all").decode().rstrip("=")
         token = f"header.{bad_payload}.signature"
         with pytest.raises(HTTPException) as excinfo:
             mock_path_config.verify_token(token, required_roles=["Admin"])
-        assert excinfo.value.status_code == 403
+        assert excinfo.value.status_code == 401
 
 
 class TestVerifyTokenBranchGaps:
     def test_mock_path_undecodable_jwt_without_required_roles(self, mock_path_config):
-        """Fallback default claims are returned without a role check when no
-        roles are required (covers the `if required_roles:` false branch)."""
+        """An undecodable token is rejected even when no roles are required
+        (covers the `if required_roles:` false branch of the mock path)."""
         import base64
+        from fastapi import HTTPException
         bad_payload = base64.urlsafe_b64encode(b"not json at all").decode().rstrip("=")
         token = f"header.{bad_payload}.signature"
-        claims = mock_path_config.verify_token(token)
-        assert claims["sub"] == "mock-subject-id"
-        assert claims["mock_generated"] is True
+        with pytest.raises(HTTPException) as excinfo:
+            mock_path_config.verify_token(token)
+        assert excinfo.value.status_code == 401

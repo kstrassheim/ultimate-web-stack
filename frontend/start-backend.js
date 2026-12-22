@@ -48,6 +48,16 @@ function findPythonExecutable() {
 
 const pythonExe = findPythonExecutable();
 
+// The mock authentication scheme needs a second, explicit opt-in
+// (ALLOW_INSECURE_MOCK_AUTH, issue #162): MOCK=true alone must never be
+// enough to install a scheme that authenticates without Entra. This
+// launcher is a local development tool, so it turns the opt-in on for the
+// child process - the mock scheme still refuses every client that is not
+// on this machine.
+const mockRequested = (process.env.MOCK || 'true').toLowerCase() === 'true';
+const allowInsecureMockAuth =
+  process.env.ALLOW_INSECURE_MOCK_AUTH || (mockRequested ? 'true' : 'false');
+
 // Launch FastAPI with debugpy
 const args = [
   '-m', 'uvicorn',
@@ -69,7 +79,11 @@ if (enableDebug) {
 
 const backend = spawn(pythonExe, args, {
   cwd: backendPath,
-  env: { ...process.env, MOCK: process.env.MOCK || 'true' },
+  env: {
+    ...process.env,
+    MOCK: process.env.MOCK || 'true',
+    ALLOW_INSECURE_MOCK_AUTH: allowInsecureMockAuth,
+  },
   stdio: 'inherit'
 });
 

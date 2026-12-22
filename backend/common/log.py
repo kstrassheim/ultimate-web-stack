@@ -1,7 +1,7 @@
 import threading
 import logging
 import os
-from common.config import tfconfig, mock_enabled
+from common.config import tfconfig, mock_mode_active
 from opencensus.ext.azure.log_exporter import AzureLogHandler
 from opencensus.ext.azure.trace_exporter import AzureExporter
 
@@ -43,7 +43,7 @@ def create_fixed_logger():
             logger.removeHandler(handler)
     
     # Add appropriate handler based on mock setting
-    if mock_enabled:
+    if mock_mode_active:
         mock_handler = MockAzureLogHandler()
         mock_handler.lock = threading.RLock()
         logger.addHandler(mock_handler)
@@ -65,7 +65,7 @@ def create_fixed_logger():
 logger = create_fixed_logger()
 
 # Application Insights exporter
-log_azure_exporter = MockAzureExporter() if mock_enabled else AzureExporter(
+log_azure_exporter = MockAzureExporter() if mock_mode_active else AzureExporter(
     connection_string=tfconfig['application_insights_connection_string']['value']
 )
 
