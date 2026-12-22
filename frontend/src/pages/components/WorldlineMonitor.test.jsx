@@ -63,6 +63,19 @@ const originalConsoleInfo = console.info;
 const originalConsoleDebug = console.debug;
 
 describe('WorldlineMonitor', () => {
+  // Issue #165: WorldlineMonitor reads the caller's roles through
+  // `useAuth()` to decide whether the experiment details (admin-only
+  // data, see the issue) may be rendered. The mock account therefore
+  // carries the Admin role - the signed-in lab member the tooltip
+  // tests below describe.
+  const mockInstance = {
+    name: 'mockInstance',
+    getActiveAccount: () => ({
+      username: 'okabe.rintaro@futuregadgetlab.org',
+      idTokenClaims: { roles: ['Admin'] },
+    }),
+  };
+
   // Suppress console methods before all tests
   beforeAll(() => {
     console.log = jest.fn();
@@ -82,7 +95,6 @@ describe('WorldlineMonitor', () => {
   });
 
   // Setup mock data for tests
-  const mockInstance = { name: 'mockInstance' };
   const mockWorldlineStatus = {
     current_worldline: 1.337192,
     base_worldline: 1.0,
@@ -593,7 +605,16 @@ describe('WorldlineMonitor', () => {
 
 
 describe('WorldlineMonitor — failure paths, filters and chart callbacks', () => {
-  const mockInstance = { name: 'mockInstance' };
+  // Issue #165: the mock account carries the Admin role, so the
+  // experiment details in the chart tooltip stay visible in the tests
+  // that assert on them.
+  const mockInstance = {
+    name: 'mockInstance',
+    getActiveAccount: () => ({
+      username: 'okabe.rintaro@futuregadgetlab.org',
+      idTokenClaims: { roles: ['Admin'] },
+    }),
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -953,5 +974,136 @@ describe('WorldlineMonitor — failure paths, filters and chart callbacks', () =
     expect(mockChartOption.series[0].markLine.data[0].name).toBe('alpha');
     expect(mockChartOption.yAxis.min).toBe(0.5);
     expect(mockChartOption.yAxis.max).toBe(1.3);
+  });
+});
+
+
+// Issue #165: the experiment records behind /worldline-history are
+// admin-only data - the backend only attaches them for callers holding
+// the Admin role, exactly like the /lab-experiments routes. The UI
+// keeps the same rule, so a non-admin never sees an experiment's name,
+// creator, status, description or results - not even if the API ever
+// answered with them.
+describe('WorldlineMonitor — experiment details are admin-only (issue #165)', () => {
+  const nonAdminInstance = {
+    name: 'mockInstance',
+    getActiveAccount: () => ({
+      username: 'shiina.mayuri@futuregadgetlab.org',
+      idTokenClaims: { roles: [] },
+    }),
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    useMsal.mockReturnValue({ instance: nonAdminInstance });
+
+    getWorldlineStatus.mockResolvedValue({
+      current_worldline: 1.337192,
+      base_worldline: 1.0,
+      total_divergence: 0.337192,
+      experiment_count: 2,
+      timestamp: '2025-04-07T12:34:56.789Z',
+      closest_reading: {
+        value: 1.382733,
+        status: 'beta',
+        recorded_by: 'Suzuha Amane',
+        notes: 'Beta worldline variant',
+        distance: 0.045541
+      }
+    });
+
+    // The response carries the full experiment body on purpose: the
+    // point of the test is that the UI does not render it for a
+    // non-admin, whatever the API hands over.
+    getWorldlineHistory.mockResolvedValue([
+      { current_worldline: 1.0, total_divergence: 0.0, timestamp: 't0', added_experiment: null },
+      {
+        current_worldline: 1.337192,
+        total_divergence: 0.337192,
+        timestamp: 't1',
+        added_experiment: {
+          id: 'EXP-001',
+          name: 'Phone Microwave',
+          description: 'A microwave that can send messages to the past',
+          status: 'completed',
+          world_line_change: 0.337192,
+          creator_id: 'Rintaro Okabe',
+          collaborators: ['Kurisu Makise'],
+          results: 'Successfully sent messages to the past'
+        }
+      }
+    ]);
+
+    getDivergenceReadings.mockResolvedValue([
+      { id: 'DR-001', reading: 1.048596, status: 'steins_gate', recorded_by: 'Rintaro Okabe', notes: 'Steins;Gate worldline' }
+    ]);
+
+    worldlineSocket.connect = jest.fn();
+    worldlineSocket.disconnect = jest.fn();
+    worldlineSocket.subscribe = jest.fn().mockReturnValue(jest.fn());
+    worldlineSocket.subscribeToStatus = jest.fn().mockImplementation(callback => {
+      callback('connected');
+      return jest.fn();
+    });
+
+    formatDivergenceReading.mockImplementation(reading =>
+      reading.reading !== undefined ? reading.reading.toFixed(6) : 'N/A'
+    );
+    formatWorldLineChange.mockImplementation(change =>
+      change >= 0 ? `+${change.toFixed(6)}` : change.toFixed(6)
+    );
+  });
+
+  test('a non-admin sees the aggregate worldline numbers but no experiment details', async () => {
+    render(<WorldlineMonitor />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-echart')).toBeInTheDocument();
+    });
+
+    const tooltip = tooltipFor(1);
+
+    // The aggregate numbers are not admin-only - the Dashboard draws them.
+    expect(tooltip).toContain('Value: 1.337192');
+    expect(tooltip).toContain('Change: +0.337192');
+
+    // No field of the experiment body reaches a non-admin.
+    expect(tooltip).not.toContain('Phone Microwave');
+    expect(tooltip).not.toContain('Rintaro Okabe');
+    expect(tooltip).not.toContain('Status:');
+    expect(tooltip).not.toContain('A microwave that can send messages to the past');
+    expect(tooltip).not.toContain('Successfully sent messages to the past');
+
+    // The title falls back to the step label instead of the experiment name.
+    expect(tooltip).toContain('Experiment 1');
+  });
+
+  test('the history card tells a non-admin that the details are admin-only', async () => {
+    render(<WorldlineMonitor />);
+    await waitFor(() => {
+      expect(screen.getByTestId('experiment-details-admin-only')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('experiment-details-admin-only')).toHaveTextContent(
+      'Experiment details are available to Admin users only.'
+    );
+  });
+
+  test('an admin sees no such notice', async () => {
+    useMsal.mockReturnValue({
+      instance: {
+        name: 'mockInstance',
+        getActiveAccount: () => ({
+          username: 'okabe.rintaro@futuregadgetlab.org',
+          idTokenClaims: { roles: ['Admin'] },
+        }),
+      },
+    });
+
+    render(<WorldlineMonitor />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-echart')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByTestId('experiment-details-admin-only')).not.toBeInTheDocument();
   });
 });

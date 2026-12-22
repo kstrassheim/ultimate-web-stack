@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 from enum import Enum
 from common.auth import azure_scheme, scopes
 from common.log import logger
-from common.role_based_access import required_roles
+from common.role_based_access import granted_roles, required_roles
 from common.socket import ConnectionManager
 from db.future_gadget_lab_data_service import (
     FutureGadgetLabDataService,
@@ -409,9 +409,26 @@ async def get_worldline_history(
     """
     Calculate worldline states after each experiment.
     Returns an array of worldline states showing how the worldline changed over time.
+
+    Issue #165: the *aggregate* worldline numbers are readable by every
+    authenticated user (the Dashboard draws them), but the per-experiment
+    body - name, description, status, creator, collaborators, results - is
+    the very same data the `/lab-experiments` routes gate behind the
+    `Admin` role. Handing it out here without the same role check was a
+    read bypass: any signed-in `ReadOnly` tenant user could read the
+    complete experiment corpus through this endpoint.
+
+    So the experiment body is only attached for callers holding the
+    `Admin` role - the same role policy, for the same data, as
+    `/lab-experiments`. Everyone else gets the aggregate history with
+    `added_experiment` left empty, which is what the Dashboard renders
+    for a non-admin anyway.
     """
     logger.info("Future Gadget Lab API - Getting worldline history")
-    
+
+    # The experiment records are admin-only; the aggregate numbers are not.
+    include_experiment_details = "admin" in granted_roles(token)
+
     # Get all experiments
     all_experiments = fgl_service.get_all_experiments()
     
@@ -440,18 +457,23 @@ async def get_worldline_history(
         # Calculate new state with all experiments up to this point
         state = calculate_worldline_status(accumulated_experiments.copy(), readings)
         
-        # Add experiment details to the state - uncomment and use this code
-        state["added_experiment"] = {
-            "id": experiment.get("id"),
-            "name": experiment.get("name"),
-            "description": experiment.get("description", ""),
-            "status": experiment.get("status"),
-            "world_line_change": experiment.get("world_line_change", 0),
-            "creator_id": experiment.get("creator_id", "Unknown"),
-            "collaborators": experiment.get("collaborators", []),
-            "results": experiment.get("results", ""),
-            "timestamp": experiment.get("timestamp")
-        }
+        # Add experiment details to the state. The body is admin-only
+        # (issue #165): for every other caller the state carries the
+        # aggregate numbers only, exactly like the base state above.
+        if include_experiment_details:
+            state["added_experiment"] = {
+                "id": experiment.get("id"),
+                "name": experiment.get("name"),
+                "description": experiment.get("description", ""),
+                "status": experiment.get("status"),
+                "world_line_change": experiment.get("world_line_change", 0),
+                "creator_id": experiment.get("creator_id", "Unknown"),
+                "collaborators": experiment.get("collaborators", []),
+                "results": experiment.get("results", ""),
+                "timestamp": experiment.get("timestamp")
+            }
+        else:
+            state["added_experiment"] = None
         
         history.append(state)
     

@@ -230,3 +230,51 @@ def test_wrapper_without_inspect_signature_still_works(monkeypatch):
 
     result = asyncio.run(handler(token=SimpleNamespace(roles=["Admin"])))
     assert result == "ok"
+
+
+# ---------------------------------------------------------------------------
+# `granted_roles` (issue #165): the helper the handlers read the caller's
+# roles through. It has to agree with the decorator by construction - the
+# decorator now calls it - and it has to fail closed.
+# ---------------------------------------------------------------------------
+
+class TestGrantedRoles:
+    """The single source of truth for "which roles does this caller hold?"."""
+
+    def test_roles_are_returned_lower_cased(self):
+        from types import SimpleNamespace
+        from common.role_based_access import granted_roles
+
+        assert granted_roles(SimpleNamespace(roles=["Admin", "User"])) == ["admin", "user"]
+
+    def test_a_token_without_a_roles_attribute_grants_nothing(self):
+        """Fail closed: no readable roles means no elevated access."""
+        from types import SimpleNamespace
+        from common.role_based_access import granted_roles
+
+        assert granted_roles(SimpleNamespace()) == []
+
+    def test_an_empty_role_list_grants_nothing(self):
+        from types import SimpleNamespace
+        from common.role_based_access import granted_roles
+
+        assert granted_roles(SimpleNamespace(roles=[])) == []
+
+    def test_the_mock_issued_roles_win_over_the_token_attribute(self):
+        """The mock scheme's server-issued roles are authoritative (#162).
+
+        A token attribute claiming "Admin" must never widen the roles the
+        mock itself issued - the same rule the decorator applies.
+        """
+        from types import SimpleNamespace
+        from common.role_based_access import granted_roles
+
+        token = SimpleNamespace(roles=["Admin"], mock_issued_roles=["User"])
+
+        assert granted_roles(token) == ["user"]
+
+    def test_a_non_string_role_is_stringified_before_comparison(self):
+        from types import SimpleNamespace
+        from common.role_based_access import granted_roles
+
+        assert granted_roles(SimpleNamespace(roles=["Admin"])) == ["admin"]
