@@ -17,9 +17,15 @@ fi
 uv venv backend/venv --python 3.12
 VIRTUAL_ENV="$PWD/backend/venv" uv pip sync ./backend/requirements.txt
 
-echo -e "\033[34mInitializing Terraform\033[0m"
-terraform init
-./apply.sh
+# This repository is managed by OpenTofu: the state is encrypted with the
+# OpenTofu azure_vault key provider, which HashiCorp Terraform cannot read,
+# and `terraform init` would rewrite the provider addresses in
+# .terraform.lock.hcl to registry.terraform.io. Use tofu, and the repo's own
+# entry point (tofu_apply.sh) which applies and copies output.json into
+# frontend/ and backend/.
+echo -e "\033[34mInitializing OpenTofu\033[0m"
+tofu init
+./tofu_apply.sh
 
 # Check if the virtual environment exists
 cd backend
