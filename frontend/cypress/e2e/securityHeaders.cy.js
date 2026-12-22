@@ -27,6 +27,9 @@
 /** The host the App Insights SDK fetches its regional config from. */
 const APP_INSIGHTS_CONFIG_HOST = 'eu-data.stats.monitor.azure.com';
 
+/** The same host without the regional prefix (issue #166). */
+const APP_INSIGHTS_CONFIG_HOST_UNPREFIXED = 'data.stats.monitor.azure.com';
+
 /** The host the App Insights SDK POSTs telemetry to. */
 const APP_INSIGHTS_INGEST_HOST = 'westeurope-5.in.applicationinsights.azure.com';
 
@@ -77,7 +80,7 @@ function hostAllowed(csp, directive, host) {
   });
 }
 
-describe('Security headers — Content-Security-Policy (issue #160)', () => {
+describe('Security headers — Content-Security-Policy (issues #160 / #166)', () => {
   it('permits the App Insights SDK config origin in connect-src', () => {
     cy.request(`${BACKEND_URL}/health`).then((response) => {
       expect(response.status).to.equal(200);
@@ -117,6 +120,51 @@ describe('Security headers — Content-Security-Policy (issue #160)', () => {
       expect(
         hostAllowed(csp, 'connect-src', APP_INSIGHTS_CONFIG_HOST),
       ).to.equal(true);
+    });
+  });
+
+  it('permits the SDK config host with and without the regional prefix', () => {
+    // The host the SDK requests comes from the CDN's dynamic
+    // configuration and names the UN-prefixed host; the SDK inserts the
+    // regional prefix in front of it for an EU data-boundary region. A
+    // CSP that allows only one of the two forms blocks the request in
+    // one half of the deployments (issue #166).
+    cy.request(`${BACKEND_URL}/health`).then((response) => {
+      const csp = cspHeader(response);
+
+      expect(
+        hostAllowed(csp, 'connect-src', APP_INSIGHTS_CONFIG_HOST_UNPREFIXED),
+        `connect-src must permit ${APP_INSIGHTS_CONFIG_HOST_UNPREFIXED}`,
+      ).to.equal(true);
+
+      expect(
+        hostAllowed(csp, 'connect-src', APP_INSIGHTS_CONFIG_HOST),
+        `connect-src must permit ${APP_INSIGHTS_CONFIG_HOST}`,
+      ).to.equal(true);
+    });
+  });
+
+  it('permits every telemetry origin the installed App Insights SDK contacts', () => {
+    // The origins are derived from the installed SDK package instead of
+    // from a hand-written list, so a SDK bump that adds an endpoint
+    // fails here until the CSP is re-checked (issue #166).
+    cy.task('telemetryOrigins').then((telemetry) => {
+      expect(
+        telemetry.origins,
+        'the installed SDK must contact some telemetry origins',
+      ).to.not.be.empty;
+
+      cy.request(`${BACKEND_URL}/health`).then((response) => {
+        const csp = cspHeader(response);
+
+        telemetry.origins.forEach((host) => {
+          expect(
+            hostAllowed(csp, 'connect-src', host),
+            `connect-src must permit ${host} — the installed App Insights ` +
+              'SDK contacts it, so the CSP has to allow it',
+          ).to.equal(true);
+        });
+      });
     });
   });
 });
