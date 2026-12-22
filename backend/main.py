@@ -33,25 +33,53 @@ from common.config import tfconfig, origins, mock_mode_active
 # The CSP connect-src explicitly allows:
 #   - https://login.microsoftonline.com (MSAL / Entra ID auth redirect)
 #   - https://*.in.applicationinsights.azure.com (App Insights telemetry ingest)
-#   - https://*.stats.monitor.azure.com (App Insights SDK regional config
-#     fetch — see issue #160)
-#   - https://js.monitor.azure.com (App Insights SDK CDN snippets)
+#   - https://data.stats.monitor.azure.com (App Insights SDK stats config
+#     fetch — the exact host the SDK requests, issue #166)
+#   - https://*.stats.monitor.azure.com (the same host with the regional
+#     prefix the SDK inserts, e.g. eu-data.stats.monitor.azure.com)
+#   - https://js.monitor.azure.com (App Insights SDK CDN snippets and the
+#     dynamic configuration the SDK loads at start-up)
 # The img-src allows https://graph.microsoft.com because the SPA fetches
 # the signed-in user's profile photo from Microsoft Graph. Add any new
 # external origin that the SPA or telemetry stack talks to here, otherwise
 # the browser will block the request after deployment.
 #
-# Issue #160: the browser SDK fetches its regional configuration from
+# Issue #160: the browser SDK fetches its SDK-Stats configuration from
 # https://<region>-data.stats.monitor.azure.com/cfg/v1.json (for an EU
 # region: https://eu-data.stats.monitor.azure.com/cfg/v1.json). Without
 # that origin in connect-src the browser refused the request before it
 # left the page and logged two error-level console messages on EVERY
 # route. The wildcard covers every regional prefix (eu-, us-, ...).
+#
+# Issue #166: the host the SDK uses is not hard-coded in the SDK — it
+# comes from the CDN's dynamic configuration
+# (https://js.monitor.azure.com/scripts/b/ai.config.1.cfg.json), which
+# names the UN-prefixed host https://data.stats.monitor.azure.com. The
+# SDK inserts the regional prefix ("eu-" for an EU data-boundary region)
+# in front of it.
+#
+# How the two config-host entries relate: a CSP wildcard source matches
+# every host BELOW its domain, so https://*.stats.monitor.azure.com
+# matches data.stats.monitor.azure.com, eu-data.stats.monitor.azure.com
+# and every other regional variant — but NOT the bare apex
+# stats.monitor.azure.com. The wildcard therefore already covers the
+# config host in every region; the explicit
+# https://data.stats.monitor.azure.com entry is kept on purpose, so the
+# exact host the SDK requests is visible in the policy and the rule does
+# not depend on the reader knowing how wildcard matching works.
+#
+# The origins above were checked against the browser SDK pinned in
+# frontend/package.json. backend/main_test.py fails when the pinned
+# version and the constants below drift apart, so bumping the SDK forces
+# a re-check of this list.
+_APP_INSIGHTS_SDK_PACKAGE = "@microsoft/applicationinsights-web"
+_APP_INSIGHTS_SDK_VERSION_RANGE = "^3.4.4"
 _SECURITY_HEADERS_CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
     "connect-src 'self' https://login.microsoftonline.com "
     "https://*.in.applicationinsights.azure.com "
+    "https://data.stats.monitor.azure.com "
     "https://*.stats.monitor.azure.com https://js.monitor.azure.com; "
     "img-src 'self' data: https://graph.microsoft.com; "
     "style-src 'self' 'unsafe-inline'; "

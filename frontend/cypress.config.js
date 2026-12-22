@@ -1,6 +1,7 @@
 import { defineConfig } from 'cypress';
 import fs from 'fs';
 import codeCoverageTask from '@cypress/code-coverage/task';
+import telemetryOriginsModule from './scripts/telemetry-origins.cjs';
 
 export default defineConfig({
   e2e: {
@@ -38,6 +39,11 @@ export default defineConfig({
       
       // Register tasks here, not in e2e.js
       on('task', {
+        // The telemetry origins the installed Application Insights SDK
+        // contacts, derived from the package itself (issue #166). The
+        // spec uses them to check the served CSP against what the SDK
+        // really does, instead of against a hand-written host list.
+        telemetryOrigins: () => telemetryOriginsModule.deriveTelemetryOrigins(),
         coverageReport: () => {
           try {
             // Use the no-check version of the report script that won't fail on coverage thresholds

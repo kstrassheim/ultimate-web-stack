@@ -1175,6 +1175,7 @@ class TestSecurityHeadersMiddleware:
             "'self'",
             "https://login.microsoftonline.com",
             "https://*.in.applicationinsights.azure.com",
+            "https://data.stats.monitor.azure.com",
             "https://*.stats.monitor.azure.com",
             "https://js.monitor.azure.com",
         )
@@ -1231,6 +1232,130 @@ class TestSecurityHeadersMiddleware:
         # blanket allow. A helper that always returned True would make
         # the assertions above meaningless.
         assert not _csp_host_allowed(csp, "connect-src", "evil.example.com")
+
+    def test_csp_connect_src_allows_app_insights_config_host_in_any_region(self):
+        """Issue #166 — the SDK's config host must be allowed in EVERY
+        region, not only in the EU one the dev deployment happens to be in.
+
+        The host the SDK requests is not hard-coded in the SDK: it comes
+        from the CDN's dynamic configuration
+        (``https://js.monitor.azure.com/scripts/b/ai.config.1.cfg.json``),
+        which names the un-prefixed host
+        ``https://data.stats.monitor.azure.com/cfg/v1.json``. The SDK
+        inserts the regional prefix in front of it when the App Insights
+        resource sits in an EU data-boundary region
+        (``eu-data.stats.monitor.azure.com``) and leaves it un-prefixed
+        everywhere else.
+
+        How the two entries relate: a CSP wildcard source matches every
+        host BELOW its domain, so ``https://*.stats.monitor.azure.com``
+        already matches ``data.stats.monitor.azure.com``,
+        ``eu-data.stats.monitor.azure.com`` and every other regional
+        variant — but not the bare apex ``stats.monitor.azure.com``. The
+        explicit ``https://data.stats.monitor.azure.com`` entry is kept on
+        purpose: it names the exact host the SDK requests, so the policy
+        stays readable and does not depend on the reader knowing the
+        wildcard rule.
+
+        The assertions below therefore come in two kinds: the *effect*
+        (the host is permitted) and the *policy* (the entries are
+        listed). The effect alone would still pass if the explicit entry
+        were dropped — the wildcard would carry it — so the policy
+        assertions are the ones that pin this change.
+        """
+        csp = client.get("/health").headers["content-security-policy"]
+
+        # Policy: the config host is listed explicitly, next to the
+        # wildcard that covers its regional variants.
+        assert _directive_has_all(
+            csp, "connect-src",
+            "https://data.stats.monitor.azure.com",
+            "https://*.stats.monitor.azure.com",
+        ), (
+            "connect-src must list the App Insights SDK config host "
+            "explicitly and the wildcard that covers its regional "
+            "variants (issue #166)"
+        )
+
+        # Effect: the un-prefixed host the CDN configuration names ...
+        assert _csp_host_allowed(
+            csp, "connect-src", "data.stats.monitor.azure.com",
+        ), (
+            "connect-src must permit the un-prefixed App Insights SDK "
+            "config host (issue #166)."
+        )
+
+        # ... the EU-prefixed form the dev deployment requests ...
+        assert _csp_host_allowed(
+            csp, "connect-src", "eu-data.stats.monitor.azure.com",
+        ), (
+            "connect-src must permit the region-prefixed App Insights SDK "
+            "config host (issue #160/#166)."
+        )
+
+        # ... and any other regional prefix, since the prefix depends on
+        # where the App Insights resource lives, not on the app.
+        assert _csp_host_allowed(
+            csp, "connect-src", "us-data.stats.monitor.azure.com",
+        ), (
+            "connect-src must permit the config host in every region "
+            "(issue #166) — the deployment region must not decide whether "
+            "the app's own telemetry works."
+        )
+
+        # The CDN the SDK loads its dynamic configuration from.
+        assert _csp_host_allowed(csp, "connect-src", "js.monitor.azure.com")
+
+        # Negative control: the extra origin must not have turned
+        # connect-src into a blanket allow.
+        assert not _csp_host_allowed(csp, "connect-src", "evil.example.com")
+        assert not _csp_host_allowed(csp, "connect-src", "data.evil.com")
+
+    def test_csp_origins_track_the_pinned_app_insights_sdk_version(self):
+        """The connect-src list must be re-checked when the browser SDK is
+        bumped.
+
+        The App Insights origins in the CSP were checked against the SDK
+        version pinned in ``frontend/package.json``. If the pin moves, the
+        origin list has to be re-checked against the new SDK — the SDK
+        gained its SDK-Stats configuration fetch in 3.4.4, and that fetch
+        is exactly the request this CSP used to block. Keeping the pinned
+        range next to the CSP and asserting it against the manifest turns
+        "did anyone re-check?" into a failing test instead of a silent
+        regression.
+        """
+        manifest_path = (
+            Path(__file__).resolve().parent.parent / "frontend" / "package.json"
+        )
+        if not manifest_path.exists():
+            pytest.skip(
+                "frontend/package.json is not part of this checkout; "
+                "the SDK pin cannot be verified here"
+            )
+
+        manifest = json.loads(manifest_path.read_text())
+        pinned = manifest["dependencies"][main._APP_INSIGHTS_SDK_PACKAGE]
+
+        assert main._APP_INSIGHTS_SDK_PACKAGE == "@microsoft/applicationinsights-web"
+        assert main._APP_INSIGHTS_SDK_VERSION_RANGE == pinned, (
+            "the App Insights SDK pin in frontend/package.json moved to "
+            f"{pinned!r} while backend/main.py still documents "
+            f"{main._APP_INSIGHTS_SDK_VERSION_RANGE!r} — re-check the "
+            "connect-src origins against the new SDK (issue #166)"
+        )
+
+        # The SDK-Stats configuration fetch — the request this CSP is
+        # built around — only exists from 3.4.4 on. A range whose floor
+        # is below that still permits a version that never contacts the
+        # config host, so the floor itself has to be checked too.
+        floor = tuple(
+            int(part) for part in pinned.lstrip("^").split(".")[:3]
+        )
+        assert floor >= (3, 4, 4), (
+            f"the App Insights SDK pin {pinned!r} still allows versions "
+            "without the SDK-Stats configuration fetch (added in 3.4.4) "
+            "— raise the floor of the range (issue #166)"
+        )
 
     def test_csp_script_src_rejects_inline_and_hashes(self):
         """Issue #145: ``script-src`` must stay ``'self'`` only — no
