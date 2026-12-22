@@ -49,7 +49,7 @@ describe('Dashboard Page Features', () => {
       
       // Check chart is rendered
       cy.get('[data-testid="worldline-chart"]').should('be.visible');
-      cy.get('[data-testid="apex-chart"]').should('exist');
+      cy.get('[data-testid="worldline-echart"]').should('exist');
       
       // Check divergence readings table is present
       cy.get('[data-testid="readings-table"]').should('be.visible');
@@ -135,7 +135,7 @@ describe('Dashboard Page Features', () => {
     cy.get('[data-testid="worldline-chart"]').should('be.visible');
     
     // Use force:true because the chart points might be covered by other elements
-    cy.get('[data-testid="apex-chart"]').trigger('mouseover', { force: true });
+    cy.get('[data-testid="worldline-echart"]').trigger('mouseover', { force: true });
     
     // Note: Testing tooltips is difficult in Cypress because they often use portal rendering
     // and aren't easily accessible. This is a simplified approach that checks the chart exists.
