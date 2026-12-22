@@ -31,6 +31,17 @@ _SCRIPT_REF = re.compile(r"(?:\./|\\)([A-Za-z0-9_.-]+\.(?:sh|cmd))")
 # command position only: "terraform.config.json" is a file name, not a call.
 _TERRAFORM_CALL = re.compile(r"(?m)^\s*terraform\b")
 
+# A provider source address in the lock file, e.g.
+#   provider "registry.opentofu.org/hashicorp/azurerm" {
+_PROVIDER_SOURCE = re.compile(r'(?m)^\s*provider\s+"(?P<source>[^"]+)"')
+
+# The registry a provider source address points at. Anchored at the start of
+# the address, so "registry.opentofu.org" matches the OpenTofu registry and
+# nothing else -- a bare substring test would also match any address that
+# merely mentions the registry somewhere.
+_OPENTOFU_REGISTRY = re.compile(r"^registry\.opentofu\.org/")
+_TERRAFORM_REGISTRY = re.compile(r"^registry\.terraform\.io/")
+
 
 def _code(text):
     """Return the script body without its comment lines.
@@ -113,10 +124,12 @@ def test_apply_entry_points_run_tofu():
 
 def test_lock_file_pins_the_opentofu_registry():
     lock = _script(".terraform.lock.hcl").read_text(encoding="utf-8")
-    assert "registry.opentofu.org" in lock, (
+    sources = [match.group("source") for match in _PROVIDER_SOURCE.finditer(lock)]
+    assert sources, "the provider lock file must list provider source addresses"
+    assert any(_OPENTOFU_REGISTRY.match(source) for source in sources), (
         "the provider lock file must pin the OpenTofu registry"
     )
-    assert "registry.terraform.io" not in lock, (
+    assert not any(_TERRAFORM_REGISTRY.match(source) for source in sources), (
         "the provider lock file must not pin the HashiCorp Terraform registry -- "
         "that only happens if `terraform init` ran in this checkout"
     )
