@@ -94,8 +94,9 @@ def swagger_ui_init_js(*, openapi_url: str, oauth2_redirect_url: str) -> str:
     same-origin file here - the same fix issue #145 chose for the SPA's
     theme bootstrap script.
 
-    The URLs are injected by the server (not read from the DOM) so the
-    page keeps working when the app is served under a root path.
+    The URLs are injected by the server (the redirect URL is resolved
+    against the page's own origin at runtime), so the page keeps working
+    when the app is served under a root path.
     """
     # Every value is rendered as a JavaScript expression: the plain
     # parameters are JSON literals, the OAuth2 redirect URL is resolved
