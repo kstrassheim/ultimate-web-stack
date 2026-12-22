@@ -48,6 +48,16 @@ function cspSources(csp, directive) {
 }
 
 /**
+ * Return the CSP header of a response, whatever case the server sent it in.
+ */
+function cspHeader(response) {
+  const key = Object.keys(response.headers || {}).find(
+    (name) => name.toLowerCase() === 'content-security-policy',
+  );
+  return key ? response.headers[key] : undefined;
+}
+
+/**
  * Return true iff `host` is permitted by the given CSP directive.
  *
  * Mirrors the browser's own host matching: an exact source has to equal
@@ -72,7 +82,7 @@ describe('Security headers — Content-Security-Policy (issue #160)', () => {
     cy.request(`${BACKEND_URL}/health`).then((response) => {
       expect(response.status).to.equal(200);
 
-      const csp = response.headers['content-security-policy'];
+      const csp = cspHeader(response);
       expect(csp, 'the backend must send a Content-Security-Policy').to.be.a('string');
 
       // The SDK's config fetch must not be blocked (issue #160).
@@ -102,7 +112,7 @@ describe('Security headers — Content-Security-Policy (issue #160)', () => {
     }).then((response) => {
       expect(response.status).to.equal(404);
 
-      const csp = response.headers['content-security-policy'];
+      const csp = cspHeader(response);
       expect(csp, 'every backend response must carry the CSP').to.be.a('string');
       expect(
         hostAllowed(csp, 'connect-src', APP_INSIGHTS_CONFIG_HOST),
