@@ -34,8 +34,15 @@ THIRD_PARTY_ORIGINS = ("cdn.jsdelivr.net", "fastapi.tiangolo.com")
 
 
 def _script_sources(html: str) -> list:
-    """Return the ``src`` of every ``<script>`` tag in ``html``."""
-    return re.findall(r"<script\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html)
+    """Return the ``src`` of every ``<script>`` tag in ``html``.
+
+    HTML tag and attribute names are case-insensitive, so the patterns
+    below are matched case-insensitively - a ``<SCRIPT>`` tag is just
+    as blockable by the CSP as a ``<script>`` one.
+    """
+    return re.findall(
+        r"<script\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html, flags=re.IGNORECASE
+    )
 
 
 def _inline_script_bodies(html: str) -> list:
@@ -45,7 +52,9 @@ def _inline_script_bodies(html: str) -> list:
     the documentation pages must not contain one.
     """
     return re.findall(
-        r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.S
+        r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
+        html,
+        flags=re.S | re.IGNORECASE,
     )
 
 
