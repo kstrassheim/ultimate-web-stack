@@ -17,7 +17,7 @@ so the policy does not have to be weakened. These tests pin that:
 * the CSP on the documentation responses is still the strict one.
 """
 
-import re
+from html.parser import HTMLParser
 
 import pytest
 from fastapi import FastAPI
@@ -33,16 +33,55 @@ from main import SecurityHeadersMiddleware
 THIRD_PARTY_ORIGINS = ("cdn.jsdelivr.net", "fastapi.tiangolo.com")
 
 
-def _script_sources(html: str) -> list:
-    """Return the ``src`` of every ``<script>`` tag in ``html``.
+class _ScriptTagParser(HTMLParser):
+    """Collect the script tags of an HTML document.
 
-    HTML tag and attribute names are case-insensitive, so the patterns
-    below are matched case-insensitively - a ``<SCRIPT>`` tag is just
-    as blockable by the CSP as a ``<script>`` one.
+    A real HTML parser is used instead of a regular expression: browsers
+    accept sloppy markup (upper case tag names, whitespace before the
+    closing bracket, attributes in any order), and a regex that tries to
+    cope with that is exactly what CodeQL flags as an unsafe HTML filter
+    (``py/bad-tag-filter``). The parser also gives the same treatment
+    as the browser, so a page that passes here renders in the browser.
     """
-    return re.findall(
-        r"<script\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html, flags=re.IGNORECASE
-    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sources: list[str] = []
+        self.inline_bodies: list[str] = []
+        self._body: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "script":
+            return
+        attributes = dict(attrs)
+        if "src" in attributes:
+            self.sources.append(attributes["src"] or "")
+            self._body = None
+        else:
+            self._body = []
+
+    def handle_endtag(self, tag):
+        if tag != "script":
+            return
+        if self._body is not None:
+            self.inline_bodies.append("".join(self._body))
+        self._body = None
+
+    def handle_data(self, data):
+        if self._body is not None:
+            self._body.append(data)
+
+
+def _parse_scripts(html: str) -> _ScriptTagParser:
+    parser = _ScriptTagParser()
+    parser.feed(html)
+    parser.close()
+    return parser
+
+
+def _script_sources(html: str) -> list:
+    """Return the ``src`` of every ``<script>`` tag in ``html``."""
+    return _parse_scripts(html).sources
 
 
 def _inline_script_bodies(html: str) -> list:
@@ -51,11 +90,7 @@ def _inline_script_bodies(html: str) -> list:
     An inline script is exactly what ``script-src 'self'`` blocks, so
     the documentation pages must not contain one.
     """
-    return re.findall(
-        r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
-        html,
-        flags=re.S | re.IGNORECASE,
-    )
+    return _parse_scripts(html).inline_bodies
 
 
 def _csp_sources(csp: str, directive: str) -> list:
@@ -204,6 +239,49 @@ class TestApiDocsPages:
         schema = docs_client.get("/openapi.json").json()
         assert "/docs" not in schema["paths"]
         assert "/redoc" not in schema["paths"]
+
+
+class TestScriptTagParsing:
+    """The helper the page assertions are built on.
+
+    It parses the HTML the way a browser does, so sloppy markup is
+    recognised exactly as the browser would recognise it - an inline
+    script in any spelling is an inline script for the CSP.
+    """
+
+    def test_external_scripts_are_found(self):
+        html = '<script src="/docs-static/swagger-ui-bundle.js"></script>'
+        assert _script_sources(html) == ["/docs-static/swagger-ui-bundle.js"]
+        assert _inline_script_bodies(html) == []
+
+    def test_inline_script_is_found(self):
+        html = "<script>window.alert(1)</script>"
+        assert _script_sources(html) == []
+        assert _inline_script_bodies(html) == ["window.alert(1)"]
+
+    def test_upper_case_tags_are_recognised(self):
+        """HTML tag names are case-insensitive - a ``<SCRIPT>`` is just as
+        blockable by the CSP as a ``<script>``."""
+        html = '<SCRIPT SRC="/x.js"></SCRIPT><SCRIPT>alert(1)</SCRIPT>'
+        assert _script_sources(html) == ["/x.js"]
+        assert _inline_script_bodies(html) == ["alert(1)"]
+
+    def test_sloppy_end_tags_are_recognised(self):
+        """Browsers accept ``</script >`` and ``</script foo="bar">`` as
+        the end of a script, so the parser must too - a regex that did
+        not would let an inline script slip through."""
+        html = '<script src="/x.js"></script ><script>alert(1)</script foo="bar">'
+        assert _script_sources(html) == ["/x.js"]
+        assert _inline_script_bodies(html) == ["alert(1)"]
+
+    def test_multiple_scripts_keep_their_order(self):
+        html = (
+            '<script src="/one.js"></script>'
+            '<script>alert(1)</script>'
+            '<script src="/two.js"></script>'
+        )
+        assert _script_sources(html) == ["/one.js", "/two.js"]
+        assert _inline_script_bodies(html) == ["alert(1)"]
 
 
 class TestApiDocsUnderTheStrictCsp:

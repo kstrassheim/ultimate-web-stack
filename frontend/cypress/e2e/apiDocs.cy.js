@@ -33,11 +33,23 @@ const BACKEND_URL = 'http://localhost:8000';
 const THIRD_PARTY_ORIGINS = ['cdn.jsdelivr.net', 'fastapi.tiangolo.com'];
 
 /**
+ * Parse an HTML document with the browser's own parser.
+ *
+ * The DOM parser is used instead of a regular expression: browsers
+ * accept sloppy markup (upper case tag names, whitespace before the
+ * closing bracket), and a regex that tries to cope with that is what
+ * CodeQL flags as an unsafe HTML filter.
+ */
+function parseHtml(html) {
+  return new DOMParser().parseFromString(html, 'text/html');
+}
+
+/**
  * Return the `src` of every <script> tag in an HTML document.
  */
 function scriptSources(html) {
-  return [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)].map(
-    (match) => match[1],
+  return [...parseHtml(html).querySelectorAll('script[src]')].map(
+    (script) => script.getAttribute('src'),
   );
 }
 
@@ -47,9 +59,9 @@ function scriptSources(html) {
  * An inline script is exactly what `script-src 'self'` blocks.
  */
 function inlineScripts(html) {
-  return [
-    ...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi),
-  ].map((match) => match[1]);
+  return [...parseHtml(html).querySelectorAll('script:not([src])')].map(
+    (script) => script.textContent,
+  );
 }
 
 /**
