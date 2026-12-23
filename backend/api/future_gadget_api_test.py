@@ -21,7 +21,10 @@ API_PREFIX = ""
 # Fixture to override security and logging similar to api_test.py
 @pytest.fixture
 def mock_dependencies():
-    mock_token = SimpleNamespace(roles=["Admin"])
+    mock_token = SimpleNamespace(
+        roles=["Admin"],
+        preferred_username="okabe@futuregadgetlab.org",
+    )
     with patch("api.future_gadget_api.azure_scheme") as mock_scheme, \
          patch("api.future_gadget_api.required_roles", return_value=lambda f: f), \
          patch("api.future_gadget_api.logger") as mock_logger:
@@ -36,7 +39,10 @@ def mock_dependencies():
 @pytest.fixture
 def client_with_overridden_dependencies():
     test_app = FastAPI()
-    mock_token = SimpleNamespace(roles=["Admin"])
+    mock_token = SimpleNamespace(
+        roles=["Admin"],
+        preferred_username="okabe@futuregadgetlab.org",
+    )
 
     async def override_security_dependency():
         return mock_token
@@ -196,17 +202,19 @@ class TestExperimentEndpoints:
                 "name": "Time Leap Machine",
                 "description": "Transfer memories to the past",
                 "status": "planned",
-                "creator_id": "001",
+                "creator_id": "okabe@futuregadgetlab.org",
                 "collaborators": ["002"],
                 "results": None,
                 "world_line_change": 0.000337,
                 "timestamp": current_time
-            }):
+            }) as mock_create:
             test_client, _ = client_with_overridden_dependencies
             new_experiment = {
                 "name": "Time Leap Machine",
                 "description": "Transfer memories to the past",
                 "status": "planned",
+                # The client may still send a creator_id - it is ignored
+                # (issue #173); the server writes the caller's identity.
                 "creator_id": "001",
                 "collaborators": ["002"],
                 "results": None,
@@ -219,7 +227,12 @@ class TestExperimentEndpoints:
             assert data["id"] == "EXP-002"
             assert data["world_line_change"] == 0.000337
             assert "timestamp" in data
-            
+
+            # The stored attribution is the authenticated caller, not the
+            # value the body asked for (issue #173).
+            stored = mock_create.call_args[0][0]
+            assert stored["creator_id"] == "okabe@futuregadgetlab.org"
+
             # Verify broadcast_worldline_status was called
             from api.future_gadget_api import broadcast_worldline_status
             assert broadcast_worldline_status.called
@@ -263,12 +276,12 @@ class TestExperimentEndpoints:
                 "name": "Phone Microwave (Name subject to change)",
                 "description": "Send messages to the past",
                 "status": "completed",
-                "creator_id": "001",
+                "creator_id": "okabe@futuregadgetlab.org",
                 "collaborators": ["002", "003"],
                 "results": "Successful test with banana",
                 "world_line_change": 0.571024,
                 "timestamp": current_time
-            }):
+            }) as mock_update:
             test_client, _ = client_with_overridden_dependencies
             update_data = {
                 "name": "Phone Microwave (Name subject to change)",
@@ -283,7 +296,12 @@ class TestExperimentEndpoints:
             assert data["name"] == "Phone Microwave (Name subject to change)"
             assert data["status"] == "completed"
             assert data["world_line_change"] == 0.571024
-            
+
+            # The attribution written on update is the caller's, never a
+            # value the body supplied (issue #173).
+            stored = mock_update.call_args[0][1]
+            assert stored["creator_id"] == "okabe@futuregadgetlab.org"
+
             # Verify broadcast_worldline_status was called
             from api.future_gadget_api import broadcast_worldline_status
             assert broadcast_worldline_status.called
@@ -1086,7 +1104,7 @@ class TestWorldLineChangeValidators:
 
     def test_experiment_create_accepts_numeric_string(self):
         exp = ExperimentCreate(
-            name="X", description="Y", status="planned", creator_id="1",
+            name="X", description="Y", status="planned",
             world_line_change="0.337192",
         )
         assert exp.world_line_change == 0.337192
@@ -1094,7 +1112,7 @@ class TestWorldLineChangeValidators:
     def test_experiment_create_rejects_non_numeric_string(self):
         with pytest.raises(ValidationError):
             ExperimentCreate(
-                name="X", description="Y", status="planned", creator_id="1",
+                name="X", description="Y", status="planned",
                 world_line_change="not-a-float",
             )
 
@@ -1470,3 +1488,181 @@ class TestWorldlineHistoryRoleGate:
         assert response.status_code == 200
         assert body[1]["added_experiment"] is None
         assert "Phone Microwave" not in response.text
+
+
+# ---------------------------------------------------------------------------
+# Issue #173 - the attribution of a record is the authenticated caller's
+# ---------------------------------------------------------------------------
+
+
+class TestExperimentAttributionIsServerDerived:
+    """The ``creator_id`` of an experiment is derived from the token.
+
+    Issue #173: the create/update endpoints took ``creator_id`` straight
+    from the request body and stored it verbatim, so any admin could
+    attribute an experiment to somebody else - or rewrite who an existing
+    experiment was attributed to. The attribution is now written by the
+    server from the authenticated caller; the request models do not carry
+    the field at all, so a body that still sends one is ignored.
+    """
+
+    CALLER = "okabe@futuregadgetlab.org"
+    FORGED = "someone-else@example.com"
+
+    @staticmethod
+    def _client_for(token):
+        """A TestClient whose security dependency resolves to `token`."""
+        test_app = FastAPI()
+
+        async def override_security_dependency():
+            return token
+
+        test_app.dependency_overrides[azure_scheme] = override_security_dependency
+        test_app.include_router(future_gadget_api_router)
+        return TestClient(test_app)
+
+    @staticmethod
+    def _admin_token(username):
+        return SimpleNamespace(roles=["Admin"], preferred_username=username)
+
+    def _echoing_service(self, stored):
+        """A data service that stores what it is handed and hands it back.
+
+        `stored` collects the payload the handler passed on, so the test
+        can assert on what would have been written to the database.
+        """
+        base = {
+            "id": "EXP-1",
+            "name": "Phone Microwave",
+            "description": "A microwave that sends text messages to the past",
+            "status": "planned",
+            "creator_id": "Rintaro Okabe",
+        }
+
+        def create_experiment(payload):
+            stored.append(payload)
+            return {**base, **payload, "id": "EXP-1"}
+
+        def update_experiment(experiment_id, payload):
+            stored.append(payload)
+            return {**base, **payload, "id": experiment_id}
+
+        service = MagicMock()
+        service.create_experiment.side_effect = create_experiment
+        service.update_experiment.side_effect = update_experiment
+        service.get_experiment_by_id.return_value = {
+            "id": "EXP-1",
+            "name": "Phone Microwave",
+            "creator_id": "Rintaro Okabe",
+        }
+        service.get_all_experiments.return_value = []
+        service.get_all_divergence_readings.return_value = []
+        return service
+
+    def test_create_ignores_a_forged_creator_id(self):
+        """A body that names somebody else must not become the record."""
+        stored = []
+        service = self._echoing_service(stored)
+
+        with patch("api.future_gadget_api.fgl_service", service), patch(
+            "api.future_gadget_api.experiment_connection_manager.broadcast_server",
+            AsyncMock(),
+        ), patch("api.future_gadget_api.broadcast_worldline_status", AsyncMock()):
+            response = self._client_for(self._admin_token(self.CALLER)).post(
+                f"{API_PREFIX}/lab-experiments",
+                json={
+                    "name": "Phone Microwave",
+                    "description": "A microwave that sends text messages to the past",
+                    "status": "planned",
+                    "creator_id": self.FORGED,
+                },
+            )
+
+        assert response.status_code == 201
+        assert stored[0]["creator_id"] == self.CALLER
+        assert stored[0]["creator_id"] != self.FORGED
+        # The response shows the server-derived attribution, not the
+        # forged one.
+        assert response.json()["creator_id"] == self.CALLER
+
+    def test_create_without_a_creator_id_in_the_body(self):
+        """The field is not required from the client any more."""
+        stored = []
+        service = self._echoing_service(stored)
+
+        with patch("api.future_gadget_api.fgl_service", service), patch(
+            "api.future_gadget_api.experiment_connection_manager.broadcast_server",
+            AsyncMock(),
+        ), patch("api.future_gadget_api.broadcast_worldline_status", AsyncMock()):
+            response = self._client_for(self._admin_token(self.CALLER)).post(
+                f"{API_PREFIX}/lab-experiments",
+                json={
+                    "name": "Phone Microwave",
+                    "description": "A microwave that sends text messages to the past",
+                    "status": "planned",
+                },
+            )
+
+        assert response.status_code == 201
+        assert stored[0]["creator_id"] == self.CALLER
+
+    def test_update_ignores_a_forged_creator_id(self):
+        """An update cannot re-attribute an existing experiment either."""
+        stored = []
+        service = self._echoing_service(stored)
+
+        with patch("api.future_gadget_api.fgl_service", service), patch(
+            "api.future_gadget_api.experiment_connection_manager.broadcast_server",
+            AsyncMock(),
+        ), patch("api.future_gadget_api.broadcast_worldline_status", AsyncMock()):
+            response = self._client_for(self._admin_token(self.CALLER)).put(
+                f"{API_PREFIX}/lab-experiments/EXP-1",
+                json={"status": "completed", "creator_id": self.FORGED},
+            )
+
+        assert response.status_code == 200
+        assert stored[0]["creator_id"] == self.CALLER
+        assert stored[0]["creator_id"] != self.FORGED
+        assert response.json()["creator_id"] == self.CALLER
+
+    def test_a_token_without_a_preferred_username_falls_back_to_unknown(self):
+        """A token that carries no username still gets an attribution."""
+        stored = []
+        service = self._echoing_service(stored)
+        token = SimpleNamespace(roles=["Admin"])
+
+        with patch("api.future_gadget_api.fgl_service", service), patch(
+            "api.future_gadget_api.experiment_connection_manager.broadcast_server",
+            AsyncMock(),
+        ), patch("api.future_gadget_api.broadcast_worldline_status", AsyncMock()):
+            response = self._client_for(token).post(
+                f"{API_PREFIX}/lab-experiments",
+                json={
+                    "name": "Phone Microwave",
+                    "description": "A microwave that sends text messages to the past",
+                    "status": "planned",
+                },
+            )
+
+        assert response.status_code == 201
+        assert stored[0]["creator_id"] == "unknown"
+
+    def test_the_request_models_do_not_carry_a_creator_id(self):
+        """`creator_id` is not a field of the request models any more.
+
+        Pydantic ignores the unknown key, so an old client that still
+        sends one is served - it just does not get to name the
+        attribution.
+        """
+        create = ExperimentCreate(
+            name="Phone Microwave",
+            description="A microwave that sends text messages to the past",
+            status="planned",
+            creator_id=self.FORGED,
+        )
+        update = ExperimentUpdate(creator_id=self.FORGED)
+
+        assert "creator_id" not in create.model_dump()
+        assert "creator_id" not in update.model_dump(exclude_unset=True)
+        assert "creator_id" not in ExperimentCreate.model_fields
+        assert "creator_id" not in ExperimentUpdate.model_fields

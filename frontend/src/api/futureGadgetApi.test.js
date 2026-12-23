@@ -163,13 +163,41 @@ describe('Future Gadget Lab API', () => {
 
       await createExperiment(mockInstance, experimentData);
 
+      // The attribution is derived by the server from the token
+      // (issue #173), so the client does not send one.
+      const expectedData = {
+        name: experimentData.name,
+        description: experimentData.description,
+        status: experimentData.status,
+        world_line_change: experimentData.world_line_change,
+        timestamp: experimentData.timestamp
+      };
+
       expect(global.fetch).toHaveBeenCalledWith(
         expect.stringContaining('/future-gadget-lab/lab-experiments'),
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify(experimentData)
+          body: JSON.stringify(expectedData)
         })
       );
+    });
+
+    it('should never send a creator_id - the server derives the attribution', async () => {
+      const experimentData = {
+        name: 'Forged Attribution',
+        description: 'The body asks for somebody else',
+        status: 'planned',
+        creator_id: 'someone-else@example.com',
+        world_line_change: 0.337192
+      };
+
+      await createExperiment(mockInstance, experimentData);
+
+      const actualCall = global.fetch.mock.calls[0];
+      const actualBody = JSON.parse(actualCall[1].body);
+
+      expect(actualBody).not.toHaveProperty('creator_id');
+      expect(actualBody.name).toBe('Forged Attribution');
     });
 
     it('should automatically add timestamp if not provided', async () => {
@@ -252,6 +280,22 @@ describe('Future Gadget Lab API', () => {
 
       // Verify negative value is preserved
       expect(actualBody.world_line_change).toBe(-0.275349);
+    });
+
+    it('should never send a creator_id - the server derives the attribution', async () => {
+      const updateData = {
+        name: 'Re-attributed Experiment',
+        status: 'completed',
+        creator_id: 'someone-else@example.com'
+      };
+
+      await updateExperiment(mockInstance, '123', updateData);
+
+      const actualCall = global.fetch.mock.calls[0];
+      const actualBody = JSON.parse(actualCall[1].body);
+
+      expect(actualBody).not.toHaveProperty('creator_id');
+      expect(actualBody.name).toBe('Re-attributed Experiment');
     });
   });
 

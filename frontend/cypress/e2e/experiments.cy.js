@@ -59,7 +59,10 @@ describe('Future Gadget Lab - Experiments CRUD Operations', () => {
     cy.get('#experiment-name').type(experimentName);
     cy.get('#experiment-description').type('This is a test experiment created by Cypress');
     cy.get('#experiment-status').select('in_progress');
-    cy.get('#experiment-creator').clear().type('Cypress Tester');
+    // The creator is derived by the server from the signed-in account
+    // (issue #173): the field is read-only and shows that identity.
+    cy.get('#experiment-creator').should('have.attr', 'readonly');
+    cy.get('#experiment-creator').should('have.value', 'hououin.kyouma@futuregadgetlab.org');
     cy.get('#experiment-collaborators').type('Okabe, Daru, Kurisu');
     cy.get('#experiment-results').type('Preliminary results look promising');
     
@@ -84,13 +87,46 @@ describe('Future Gadget Lab - Experiments CRUD Operations', () => {
     
     // Verify the new experiment appears in the table
     cy.get('[data-testid="experiments-table"]').should('contain.text', experimentName);
-    cy.get('[data-testid="experiments-table"]').should('contain.text', 'Cypress Tester');
+    // ... attributed to the signed-in account, not to anything the form
+    // could have chosen.
+    cy.get('[data-testid="experiments-table"]').should('contain.text', 'hououin.kyouma@futuregadgetlab.org');
     
     // Verify the world line change appears correctly
     cy.contains('tr', experimentName).within(() => {
       cy.get('[data-testid="experiment-worldline"]').should('contain.text', '0.337192');
       cy.get('[data-testid="experiment-timestamp"]').should('not.contain.text', 'Unknown');
     });
+  });
+
+  // The attribution of an experiment is the authenticated caller's: the
+  // server derives `creator_id` from the token (issue #173). The client
+  // sends no creator_id at all, and the record that comes back carries
+  // the caller's identity.
+  it('derives the creator from the signed-in account instead of the request body', () => {
+    // Observe-only alias: the real backend answers, we only look at it.
+    cy.intercept('POST', '**/future-gadget-lab/lab-experiments').as('createExperiment');
+
+    cy.get('[data-testid="new-experiment-btn"]').click();
+
+    const experimentName = `Attribution Test ${Date.now()}`;
+    cy.get('#experiment-name').type(experimentName);
+    cy.get('#experiment-description').type('The creator is decided by the server');
+    cy.get('#experiment-status').select('planned');
+
+    cy.get('[data-testid="experiment-form-submit"]').click();
+
+    cy.wait('@createExperiment', { timeout: 20000 }).then(({ request, response }) => {
+      // The client does not choose the attribution.
+      expect(request.body).to.not.have.property('creator_id');
+
+      // The server wrote the caller's identity into the record.
+      expect(response.statusCode).to.eq(201);
+      expect(response.body.creator_id).to.eq('hououin.kyouma@futuregadgetlab.org');
+    });
+
+    // ... and the admin table shows that identity.
+    cy.get('[data-testid="experiments-table"]', { timeout: 20000 })
+      .should('contain.text', 'hououin.kyouma@futuregadgetlab.org');
   });
 
   // Add a test for timestamp validation
@@ -162,7 +198,6 @@ describe('Future Gadget Lab - Experiments CRUD Operations', () => {
     const experimentName = `Experiment to Update ${Date.now()}`;
     cy.get('#experiment-name').type(experimentName);
     cy.get('#experiment-description').type('This experiment will be updated');
-    cy.get('#experiment-creator').clear().type('Original Creator');
     cy.get('#experiment-world-line-change').clear().type('0.571024');
     cy.get('[data-testid="experiment-form-submit"]').click();
     
@@ -214,7 +249,6 @@ describe('Future Gadget Lab - Experiments CRUD Operations', () => {
     const experimentName = `Experiment to Delete ${Date.now()}`;
     cy.get('#experiment-name').type(experimentName);
     cy.get('#experiment-description').type('This experiment will be deleted');
-    cy.get('#experiment-creator').clear().type('Delete Test');
     cy.get('[data-testid="experiment-form-submit"]').click();
     
     // Wait for success notification and verify experiment was created
@@ -339,7 +373,6 @@ describe('Future Gadget Lab - Experiments CRUD Operations', () => {
     cy.get('#experiment-name').type(experimentName);
     cy.get('#experiment-description').type('Testing negative world line divergence values');
     cy.get('#experiment-status').select('completed');
-    cy.get('#experiment-creator').clear().type('Okabe Rintaro');
     cy.get('#experiment-results').type('Successfully undid effects of previous D-Mails');
     
     // Add negative world line change value
