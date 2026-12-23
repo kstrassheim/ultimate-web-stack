@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import Experiments from './Experiments';
+import Experiments, { accountIdentity, withoutCreatorId } from './Experiments';
 import { 
   getAllExperiments, 
   createExperiment, 
@@ -1026,7 +1026,6 @@ describe('Experiments — failure paths, edge branches and modal chrome', () => 
     fireEvent.click(screen.getByTestId('new-experiment-btn'));
     fireEvent.change(screen.getByLabelText(/experiment name/i), { target: { value: 'Doomed' } });
     fireEvent.change(screen.getByLabelText(/description/i), { target: { value: 'Fails' } });
-    fireEvent.change(screen.getByLabelText(/creator id/i), { target: { value: 'okabe' } });
     fireEvent.click(screen.getByTestId('experiment-form-submit'));
 
     await waitFor(() => {
@@ -1074,6 +1073,91 @@ describe('Experiments — failure paths, edge branches and modal chrome', () => 
     fireEvent.click(screen.getByTestId('new-experiment-btn'));
 
     expect(screen.getByLabelText(/creator id/i)).toHaveValue('');
+  });
+
+  it('shows the signed-in account as a read-only creator and sends no creator_id', async () => {
+    // Issue #173: the attribution of an experiment is derived by the
+    // server from the token. The form shows which identity will be
+    // recorded, but it cannot be edited and it is never sent.
+    createExperiment.mockResolvedValue({ id: 'exp-new' });
+
+    await renderAndWaitForGrid();
+    fireEvent.click(screen.getByTestId('new-experiment-btn'));
+
+    const creatorField = screen.getByLabelText(/creator id/i);
+    expect(creatorField).toHaveAttribute('readonly');
+    expect(creatorField).toHaveValue('okabe.rintaro@future-gadget-lab.org');
+
+    fireEvent.change(screen.getByLabelText(/experiment name/i), { target: { value: 'Attribution test' } });
+    fireEvent.change(screen.getByLabelText(/description/i), { target: { value: 'x' } });
+    fireEvent.click(screen.getByTestId('experiment-form-submit'));
+
+    await waitFor(() => {
+      expect(createExperiment).toHaveBeenCalled();
+    });
+
+    const payload = createExperiment.mock.calls[0][1];
+    expect(payload).not.toHaveProperty('creator_id');
+  });
+
+  it('prefers the preferred_username claim for the creator shown in the form', async () => {
+    // The backend reads `preferred_username` from the token, so the form
+    // shows the same claim - not the MSAL account name.
+    useMsal.mockImplementation(() => ({
+      instance: {
+        getActiveAccount: () => ({
+          username: 'okabe.rintaro@future-gadget-lab.org',
+          idTokenClaims: { preferred_username: 'hououin.kyouma@futuregadgetlab.org' },
+        }),
+        setActiveAccount: jest.fn(),
+      }
+    }));
+
+    await renderAndWaitForGrid();
+    fireEvent.click(screen.getByTestId('new-experiment-btn'));
+
+    expect(screen.getByLabelText(/creator id/i)).toHaveValue('hououin.kyouma@futuregadgetlab.org');
+  });
+
+  it('shows the signed-in account - not the stored creator - in the edit form', async () => {
+    const { getExperimentById } = require('@/api/futureGadgetApi');
+    getExperimentById.mockResolvedValue(mockExperiments[0]);
+    updateExperiment.mockResolvedValue(mockExperiments[0]);
+
+    await renderAndWaitForGrid();
+    fireEvent.click(screen.getByTestId('edit-btn-exp-1'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('experiment-form-title')).toHaveTextContent('Edit Experiment');
+    });
+
+    // `mockExperiments[0].creator_id` is 'okabe' - the form shows the
+    // identity the server will record for this write instead.
+    expect(screen.getByLabelText(/creator id/i)).toHaveValue('okabe.rintaro@future-gadget-lab.org');
+  });
+
+  it('sends no creator_id on update either', async () => {
+    const { getExperimentById } = require('@/api/futureGadgetApi');
+    getExperimentById.mockResolvedValue(mockExperiments[0]);
+    updateExperiment.mockResolvedValue(mockExperiments[0]);
+
+    await renderAndWaitForGrid();
+    fireEvent.click(screen.getByTestId('edit-btn-exp-1'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('experiment-form-title')).toHaveTextContent('Edit Experiment');
+    });
+
+    fireEvent.change(screen.getByLabelText(/experiment name/i), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByTestId('experiment-form-submit'));
+
+    await waitFor(() => {
+      expect(updateExperiment).toHaveBeenCalled();
+    });
+
+    const payload = updateExperiment.mock.calls[0][2];
+    expect(payload).not.toHaveProperty('creator_id');
+    expect(payload.name).toBe('Renamed');
   });
 
   it('ignores a WebSocket message in an unknown envelope', async () => {
@@ -1325,5 +1409,31 @@ describe('Experiments — failure paths, edge branches and modal chrome', () => 
     expect(notyfService.info).toHaveBeenCalledWith(
       'New experiment "Plain Actor Exp" created by daru'
     );
+  });
+});
+
+describe('Experiment attribution helpers (issue #173)', () => {
+  it('reads the signed-in identity from the account', () => {
+    expect(accountIdentity({ getActiveAccount: () => ({ username: 'okabe@lab.org' }) }))
+      .toBe('okabe@lab.org');
+    expect(accountIdentity({
+      getActiveAccount: () => ({
+        username: 'okabe@lab.org',
+        idTokenClaims: { preferred_username: 'hououin.kyouma@futuregadgetlab.org' },
+      }),
+    })).toBe('hououin.kyouma@futuregadgetlab.org');
+  });
+
+  it('falls back to an empty identity when there is no account', () => {
+    expect(accountIdentity(null)).toBe('');
+    expect(accountIdentity(undefined)).toBe('');
+    expect(accountIdentity({})).toBe('');
+    expect(accountIdentity({ getActiveAccount: () => null })).toBe('');
+    expect(accountIdentity({ getActiveAccount: () => ({}) })).toBe('');
+  });
+
+  it('drops the creator_id from the payload', () => {
+    expect(withoutCreatorId({ name: 'X', creator_id: 'forged' })).toEqual({ name: 'X' });
+    expect(withoutCreatorId(undefined)).toEqual({});
   });
 });

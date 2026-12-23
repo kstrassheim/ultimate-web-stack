@@ -67,10 +67,21 @@ worldline_connection_manager = ConnectionManager(
 # --- Pydantic Models for Request/Response Validation ---
 
 class ExperimentBase(BaseModel):
+    """The client-supplied part of an experiment.
+
+    ``creator_id`` is deliberately *not* a field here (issue #173): the
+    attribution of a record is the authenticated caller's, so it is
+    derived server-side from the token in ``create_experiment`` /
+    ``update_experiment``. Whatever the request body contains under
+    ``creator_id`` is dropped by pydantic (extra fields are ignored by
+    default), so a client can no longer choose the attribution the lab
+    shows in the admin table, the worldline tooltip and the worldline
+    history.
+    """
+
     name: str
     description: str 
     status: ExperimentStatus
-    creator_id: str
     collaborators: List[str] = []
     results: Optional[str] = None
     world_line_change: Optional[float] = None
@@ -90,10 +101,17 @@ class ExperimentCreate(ExperimentBase):
     pass
 
 class ExperimentUpdate(BaseModel):
+    """The client-supplied part of an experiment update.
+
+    No ``creator_id`` here either - see :class:`ExperimentBase` and
+    issue #173. The handler writes the authenticated caller's identity
+    into the stored record, so an update cannot make the record claim an
+    attribution the client picked.
+    """
+
     name: Optional[str] = None
     description: Optional[str] = None
     status: Optional[ExperimentStatus] = None
-    creator_id: Optional[str] = None
     collaborators: Optional[List[str]] = None
     results: Optional[str] = None
     world_line_change: Optional[float] = None
@@ -154,9 +172,15 @@ async def create_experiment(
     
     # Get username directly from token
     username = getattr(token, "preferred_username", "unknown")
-    
+
+    # The attribution is the authenticated caller's, never the client's
+    # word for it (issue #173). `creator_id` is not part of the request
+    # model, so the body cannot contribute one - the server writes the
+    # token identity into the stored record.
+    experiment_payload = {**experiment.model_dump(), "creator_id": username}
+
     # Create the experiment in database
-    created_experiment = fgl_service.create_experiment(experiment.model_dump())
+    created_experiment = fgl_service.create_experiment(experiment_payload)
     
     # Broadcast to experiment subscribers using server broadcast
     await experiment_connection_manager.broadcast_server(
@@ -192,8 +216,16 @@ async def update_experiment(
     
     # Get username directly from token
     username = getattr(token, "preferred_username", "unknown")
-    
-    updated_experiment = fgl_service.update_experiment(experiment_id, experiment.model_dump(exclude_unset=True))
+
+    # Same rule as on create (issue #173): the client cannot name the
+    # attribution, the server derives it from the token - so the record
+    # is attributed to the account that wrote it.
+    experiment_payload = {
+        **experiment.model_dump(exclude_unset=True),
+        "creator_id": username,
+    }
+
+    updated_experiment = fgl_service.update_experiment(experiment_id, experiment_payload)
     
     # Broadcast to experiment subscribers using server broadcast
     await experiment_connection_manager.broadcast_server(

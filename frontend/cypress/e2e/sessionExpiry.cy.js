@@ -363,13 +363,15 @@ describe('Session expiry re-auth flow (issue #86)', () => {
     cy.get('[data-testid="create-first-experiment-btn"]').click();
 
     // Fill the create form. The required fields (name, description,
-    // status, creator) must be filled or the form fails HTML5 validation
+    // status) must be filled or the form fails HTML5 validation
     // and the submit handler returns without firing createExperiment.
+    // The creator is read-only - the server derives it from the signed-in
+    // account (issue #173).
     cy.get('[data-testid="experiment-form-modal"]', { timeout: 10000 }).should('be.visible');
     cy.get('#experiment-name').type('Probe experiment');
     cy.get('#experiment-description').type('Created during an expired-session e2e test');
     cy.get('#experiment-status').select('planned');
-    cy.get('#experiment-creator').clear().type('probe-creator');
+    cy.get('#experiment-creator').should('have.attr', 'readonly');
 
     cy.intercept('POST', '**/future-gadget-lab/lab-experiments', {
       statusCode: 200,

@@ -16,6 +16,24 @@ import Loading from '@/components/Loading';
 import notyfService from '@/log/notyfService';
 import { useAbortController } from '@/utils/useAbortController';
 
+// The creator of an experiment is derived by the *server* from the
+// signed-in account (issue #173) - the form only shows which identity
+// will end up on the record. `preferred_username` is the claim the
+// backend reads, so it is preferred over the MSAL account name.
+export const accountIdentity = (instance) => {
+  const account = instance?.getActiveAccount?.();
+  if (!account) return '';
+  return account.idTokenClaims?.preferred_username || account.username || '';
+};
+
+// The page never sends an attribution of its own: `creator_id` is
+// written by the server from the signed-in account (issue #173).
+export const withoutCreatorId = (experimentData) => {
+  const payload = { ...experimentData };
+  delete payload.creator_id;
+  return payload;
+};
+
 const Experiments = () => {
   const { instance } = useMsal();
   const [experiments, setExperiments] = useState([]);
@@ -140,10 +158,11 @@ const Experiments = () => {
 
   // Handle form submission
   const handleSubmit = (experimentData) => {
+    const payload = withoutCreatorId(experimentData);
     if (formMode === 'create') {
-      handleCreateExperiment(experimentData);
+      handleCreateExperiment(payload);
     } else {
-      handleUpdateExperiment(currentExperiment.id, experimentData);
+      handleUpdateExperiment(currentExperiment.id, payload);
     }
   };
 
@@ -153,7 +172,9 @@ const Experiments = () => {
       name: '',
       description: '',
       status: 'planned',
-      creator_id: instance.getActiveAccount()?.username || '',
+      // Shown for reference only - the server writes the authenticated
+      // caller's identity into the record (issue #173).
+      creator_id: accountIdentity(instance),
       collaborators: [],
       results: '',
       world_line_change: 0.0, // Default value for new experiments
@@ -167,7 +188,12 @@ const Experiments = () => {
   const openEditForm = async (id) => {
     const experiment = await fetchExperimentById(id);
     if (experiment) {
-      setCurrentExperiment(experiment);
+      setCurrentExperiment({
+        ...experiment,
+        // The stored attribution is the server's to decide - show the
+        // identity that will be recorded for this write (issue #173).
+        creator_id: accountIdentity(instance),
+      });
       setFormMode('edit');
       setShowForm(true);
     }
@@ -613,9 +639,13 @@ const ExperimentForm = ({ experiment, onSubmit, mode, loading }) => {
               name="creator_id"
               value={formData.creator_id || ''}
               onChange={handleChange}
-              required
-              placeholder="Enter creator ID"
+              readOnly
+              aria-readonly="true"
+              placeholder="Taken from your signed-in account"
             />
+            <Form.Text className="text-muted">
+              Taken from your signed-in account by the server - it cannot be changed here.
+            </Form.Text>
           </Form.Group>
         </Col>
       </Row>

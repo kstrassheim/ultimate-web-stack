@@ -223,6 +223,16 @@ export const formatWorldLineChange = (change) => {
 
 // ----- EXPERIMENTS API ONLY -----
 
+// The attribution of an experiment is the authenticated caller's: the
+// server derives `creator_id` from the token (issue #173). The client
+// therefore never sends one - the field is dropped here, so no value
+// left over in a form can travel with the request.
+export const stripCreatorId = (experimentData) => {
+  const payload = { ...experimentData };
+  delete payload.creator_id;
+  return payload;
+};
+
 export const getAllExperiments = async (instance, options) => {
   return makeAuthenticatedRequest(instance, '/lab-experiments', 'GET', null, options);
 };
@@ -234,7 +244,7 @@ export const getExperimentById = async (instance, experimentId, options) => {
 export const createExperiment = async (instance, experimentData, options) => {
   // Only add timestamp if not provided by user
   const dataWithTimestamp = {
-    ...experimentData,
+    ...stripCreatorId(experimentData),
     // Add timestamp if not provided or empty
     timestamp: experimentData.timestamp || new Date().toISOString()
   };
@@ -243,7 +253,7 @@ export const createExperiment = async (instance, experimentData, options) => {
 };
 
 export const updateExperiment = async (instance, experimentId, experimentData, options) => {
-  return makeAuthenticatedRequest(instance, `/lab-experiments/${experimentId}`, 'PUT', experimentData, options);
+  return makeAuthenticatedRequest(instance, `/lab-experiments/${experimentId}`, 'PUT', stripCreatorId(experimentData), options);
 };
 
 export const deleteExperiment = async (instance, experimentId, options) => {
