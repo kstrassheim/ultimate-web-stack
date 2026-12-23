@@ -2,6 +2,10 @@ import { defineConfig } from 'cypress';
 import fs from 'fs';
 import codeCoverageTask from '@cypress/code-coverage/task';
 import telemetryOriginsModule from './scripts/telemetry-origins.cjs';
+import {
+  checkPageInBrowser,
+  reportFailures,
+} from './scripts/api-docs-browser-check.mjs';
 
 export default defineConfig({
   e2e: {
@@ -44,6 +48,15 @@ export default defineConfig({
         // spec uses them to check the served CSP against what the SDK
         // really does, instead of against a hand-written host list.
         telemetryOrigins: () => telemetryOriginsModule.deriveTelemetryOrigins(),
+        // The browser-level check of the API documentation page
+        // (issue #172): the assertions on the served HTML cannot see a
+        // third-party request that happens at runtime, nor a CSP
+        // violation in the browser - both are what broke the page in
+        // the first place. The task loads the page in a real headless
+        // browser (over the DevTools protocol, no extra dependency) and
+        // reports what the browser did.
+        apiDocsBrowserCheck: (args) => checkPageInBrowser(args),
+        apiDocsBrowserCheckFailures: (report) => reportFailures(report),
         coverageReport: () => {
           try {
             // Use the no-check version of the report script that won't fail on coverage thresholds

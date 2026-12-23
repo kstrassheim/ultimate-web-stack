@@ -993,17 +993,47 @@ class TestApiDocsSurface:
     must be exposed only in the dev environment."""
 
     def test_docs_urls_enabled_in_dev(self):
-        """In dev (the test runtime), the FastAPI discovery URLs are set."""
-        # The conftest pre-sets MOCK=true so tfconfig["env"]["value"] == "dev".
-        assert app.docs_url == "/docs"
-        assert app.redoc_url == "/redoc"
+        """In dev (the test runtime), the API documentation is exposed.
+
+        The pages are registered by ``api_docs.register_api_docs`` (issue
+        #172) rather than by FastAPI's built-in documentation routes:
+        those load their assets from a CDN and inline a bootstrap script,
+        both of which the app's own CSP blocks. So the FastAPI attributes
+        are None and the registered routes are the ones to look for.
+        """
         assert app.openapi_url == "/openapi.json"
+        registered_paths = {r.path for r in app.routes if hasattr(r, "path")}
+        assert "/docs" in registered_paths
+        assert "/docs/oauth2-redirect" in registered_paths
+        assert "/docs/swagger-ui-init.js" in registered_paths
+        assert "/docs-static/{asset_name}" in registered_paths
+        # No ReDoc page (issue #172): the ReDoc bundle needs a `blob:`
+        # Web Worker and hard-codes a third-party logo, so it cannot be
+        # served under the app's CSP without weakening it.
+        assert "/redoc" not in registered_paths
 
     def test_docs_endpoints_accessible_in_dev(self):
-        """In dev, GET /docs, /redoc, /openapi.json all return 200."""
+        """In dev, GET /docs, /openapi.json and the bundled assets all
+        return 200."""
         assert client.get("/docs").status_code == 200
-        assert client.get("/redoc").status_code == 200
         assert client.get("/openapi.json").status_code == 200
+        assert client.get("/docs-static/swagger-ui-bundle.js").status_code == 200
+        assert client.get("/docs-static/swagger-ui.css").status_code == 200
+        assert client.get("/docs-static/favicon.png").status_code == 200
+
+    def test_docs_page_is_served_without_a_cdn(self):
+        """Issue #172: the built-in documentation page loads Swagger UI
+        from cdn.jsdelivr.net (and its favicon from tiangolo.com) and
+        inlines the bootstrap script. The CSP of issue #98 blocks all of
+        that, which is what blanked the page - so the served page must
+        not reference a third-party origin any more."""
+        html = client.get("/docs").text
+        assert "cdn.jsdelivr.net" not in html
+        assert "fastapi.tiangolo.com" not in html
+        # The ReDoc bundle is not served either - it hard-codes the
+        # third-party logo URL, so it must not be reachable (issue #172).
+        redoc_bundle = client.get("/docs-static/redoc.standalone.js")
+        assert redoc_bundle.status_code == 404
 
     def test_docs_endpoints_disabled_in_non_dev(self, monkeypatch):
         """In non-dev, /docs, /redoc, /openapi.json are not registered (issue #95).
@@ -1049,6 +1079,10 @@ class TestApiDocsSurface:
             assert "/redoc" not in registered_paths
             assert "/openapi.json" not in registered_paths
             assert "/docs/oauth2-redirect" not in registered_paths
+            # The bundled Swagger UI assets are dev-only as well
+            # (issue #172) - they are the documentation UI and nothing
+            # else uses them.
+            assert not [p for p in registered_paths if p.startswith("/docs-static")]
 
             # Mock FileResponse so the SPA fallback doesn't crash on the
             # missing dist/ directory; then verify the schema isn't served.
