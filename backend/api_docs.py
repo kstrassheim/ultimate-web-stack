@@ -316,6 +316,10 @@ def register_api_docs(
     like FastAPI's own documentation routes.
     """
     assets_directory = _assets_directory()
+    # The absolute path of every file that may be served. The paths are
+    # built once, from the fixed allow list, so a request can only pick
+    # one of them - the requested name never becomes part of a path.
+    asset_paths = {name: assets_directory / name for name in _REQUIRED_ASSETS}
     oauth2_redirect_url = f"{docs_url}/oauth2-redirect"
     init_js_url = f"{docs_url}/swagger-ui-init.js"
     redirect_js_url = f"{docs_url}/oauth2-redirect.js"
@@ -369,12 +373,10 @@ def register_api_docs(
         can be reached through this route either.
         """
         media_type = _REQUIRED_ASSETS.get(asset_name)
-        if media_type is None:
+        path = asset_paths.get(asset_name)
+        if media_type is None or path is None:
             return JSONResponse({"detail": "Not Found"}, status_code=404)
-        return FileResponse(
-            assets_directory / asset_name,
-            media_type=media_type,
-        )
+        return FileResponse(path, media_type=media_type)
 
     # The bundled Swagger UI files are served on the app's own origin so
     # that `script-src 'self'` and `img-src 'self'` allow them without
