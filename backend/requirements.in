@@ -36,6 +36,9 @@ rich==15.0.0
 # This package bundles the very files FastAPI's "self-hosting the
 # JavaScript and CSS for docs" guide tells you to host yourself, so the
 # app can serve them from its own origin - which keeps the CSP strict.
+# Only the Swagger UI files are served from it: the ReDoc bundle needs a
+# `blob:` Web Worker and hard-codes a third-party logo, so it cannot be
+# served under this app's policy (see backend/api_docs.py).
 # It pulls in no runtime dependencies of its own.
 fastapi-offline==1.7.7
 debugpy==1.8.23

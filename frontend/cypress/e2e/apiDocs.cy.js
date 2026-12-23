@@ -11,9 +11,9 @@
  * page.
  *
  * The fix serves the documentation from the app itself: the Swagger UI
- * and ReDoc bundles are mounted under `/docs-static` and every script
- * is an external same-origin file. The CSP therefore does not have to
- * be weakened.
+ * bundle is mounted under `/docs-static` and every script is an
+ * external same-origin file. The CSP therefore does not have to be
+ * weakened.
  *
  * The assertions are made against the real backend — no stubbing. Per
  * docs/testing-and-mocking.md the E2E stack is the real FastAPI app
@@ -23,14 +23,22 @@
  * Why the requests go straight to the backend instead of through
  * `cy.visit`: the documentation pages are served by FastAPI (the Vite
  * dev server only serves the SPA), and a cross-origin `cy.visit` would
- * replace the application under test for the whole spec.
+ * replace the application under test for the whole spec. The browser
+ * level of the check is done by the `apiDocsBrowserCheck` task
+ * instead, which drives a real headless browser over the DevTools
+ * protocol - Cypress itself cannot frame the page, because the app
+ * sends `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
  */
 
 /** The backend the E2E stack runs (see frontend/start-backend.js). */
 const BACKEND_URL = 'http://localhost:8000';
 
 /** The origins the built-in documentation pages used (issue #172). */
-const THIRD_PARTY_ORIGINS = ['cdn.jsdelivr.net', 'fastapi.tiangolo.com'];
+const THIRD_PARTY_ORIGINS = [
+  'cdn.jsdelivr.net',
+  'fastapi.tiangolo.com',
+  'cdn.redoc.ly',
+];
 
 /**
  * Parse an HTML document with the browser's own parser.
@@ -156,11 +164,64 @@ describe('API documentation pages (issue #172)', () => {
     });
   });
 
-  it('serves /redoc the same way', () => {
-    cy.request(`${BACKEND_URL}/redoc`).then((response) => {
-      expect(response.status).to.equal(200);
-      expectSelfContainedPage(response.body, '/redoc');
+  it('does not expose a ReDoc page', () => {
+    // The ReDoc bundle builds its search index in a `blob:` Web Worker
+    // and hard-codes a third-party logo, so it cannot be served under
+    // this app's CSP without weakening it (issue #172). The Swagger UI
+    // page and `/openapi.json` cover the same ground.
+    cy.request({ url: `${BACKEND_URL}/redoc`, failOnStatusCode: false }).then(
+      (response) => {
+        const body =
+          typeof response.body === 'string'
+            ? response.body
+            : JSON.stringify(response.body);
+        expect(body, '/redoc must not serve the ReDoc page').to.not.contain(
+          'redoc.standalone.js',
+        );
+        expect(body, '/redoc must not serve the ReDoc page').to.not.contain(
+          '<redoc',
+        );
+      },
+    );
+
+    cy.request({
+      url: `${BACKEND_URL}/docs-static/redoc.standalone.js`,
+      failOnStatusCode: false,
+    }).then((response) => {
+      expect(
+        response.status,
+        'the ReDoc bundle must not be served either',
+      ).to.equal(404);
     });
+  });
+
+  it('renders /docs in a real browser without a CSP violation or a third-party request', () => {
+    // The assertions on the served HTML cannot see what the browser
+    // does at runtime: a third-party request that the HTML does not
+    // mention, or an asset the CSP blocks, only shows up in the
+    // browser. This is the check that found the `/redoc` problems of
+    // the first version of this PR.
+    cy.task('apiDocsBrowserCheck', { url: `${BACKEND_URL}/docs` }).then(
+      (report) => {
+        expect(report.cspViolations, 'the page must not violate the CSP').to.deep.equal([]);
+        expect(
+          report.securityLogEntries,
+          'the browser must not log a security error',
+        ).to.deep.equal([]);
+        expect(
+          report.consoleErrors,
+          'the page must not log a console error',
+        ).to.deep.equal([]);
+        expect(
+          report.externalRequests,
+          'the page must not request anything from another origin',
+        ).to.deep.equal([]);
+        expect(
+          report.operationBlocks,
+          'the Swagger UI must render the operations of the API',
+        ).to.be.greaterThan(0);
+      },
+    );
   });
 
   it('serves the OAuth2 redirect page Swagger UI needs for the code flow', () => {

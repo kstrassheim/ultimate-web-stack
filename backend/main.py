@@ -233,16 +233,19 @@ app = FastAPI(
     #
     # The pages are registered by `register_api_docs` right below, with
     # every asset served from the app's own origin. The CSP therefore
-    # stays exactly as strict as it is for the SPA.
+    # stays exactly as strict as it is for the SPA. No ReDoc page is
+    # registered: its bundle needs a `blob:` Web Worker and hard-codes
+    # a third-party logo, so it cannot be served under this policy
+    # without weakening it (see backend/api_docs.py).
     docs_url=None,
     redoc_url=None,
     openapi_url="/openapi.json" if is_dev else None,
     lifespan=lifespan,
 )
 
-# The API documentation pages (/docs, /docs/oauth2-redirect, /redoc and
-# the Swagger UI / ReDoc assets) are dev-only, exactly like the OpenAPI
-# schema itself (issue #95). Outside dev nothing is registered, so the
+# The API documentation pages (/docs, /docs/oauth2-redirect and the
+# Swagger UI assets) are dev-only, exactly like the OpenAPI schema
+# itself (issue #95). Outside dev nothing is registered, so the
 # discovery surface stays closed.
 if is_dev:
     register_api_docs(

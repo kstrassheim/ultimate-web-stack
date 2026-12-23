@@ -239,6 +239,34 @@ logic → in-memory TinyDB, and back. The only things not real are the identity
 provider (mock MSAL + the loopback-only mock auth scheme), Cosmos DB (TinyDB
 stands in), and App Insights.
 
+### Browser-level checks (outside the Cypress frame)
+
+Cypress runs the app under test in an iframe, and this app sends
+`X-Frame-Options: DENY` and `frame-ancestors 'none'` (issue #98). A page
+of the app therefore cannot be framed by Cypress — `cy.visit('/docs')`
+would be blocked by the browser, not by the test.
+
+Where a test needs to know what a *browser* does with an app page (which
+requests it makes, whether the CSP blocked anything, whether the page
+rendered), it uses the `apiDocsBrowserCheck` Cypress task instead. The
+task runs `frontend/scripts/api-docs-browser-check.mjs`, which drives a
+headless Chrome over the DevTools protocol — Node's built-in WebSocket
+client talks to Chrome's debugging port directly, so no new dependency is
+needed — and reports:
+
+- every request the page made (a request to another origin is a failure);
+- every CSP violation, through the `securitypolicyviolation` event and the
+  browser's own security log;
+- every error-level console message and uncaught exception;
+- what the page rendered.
+
+The same script runs standalone:
+
+```bash
+cd frontend
+node scripts/api-docs-browser-check.mjs --url http://localhost:8000/docs
+```
+
 ### Why not `cy.intercept`
 
 Intercepting would replace responses with canned fixtures, which hides exactly the

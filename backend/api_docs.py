@@ -9,11 +9,11 @@ and ``/docs`` rendered as a blank white page (issue #172).
 
 This module serves the same documentation UI from the app itself:
 
-* the Swagger UI / ReDoc bundles come from the ``fastapi-offline``
-  package - the very files FastAPI's "self-hosting the JavaScript and
-  CSS for docs" guide tells you to host yourself. They are mounted under
-  ``/docs-static``, i.e. they are served from the app's own origin, so
-  ``script-src 'self'`` allows them;
+* the Swagger UI bundle comes from the ``fastapi-offline`` package -
+  the very file FastAPI's "self-hosting the JavaScript and CSS for
+  docs" guide tells you to host yourself. It is served under
+  ``/docs-static``, i.e. from the app's own origin, so ``script-src
+  'self'`` allows it;
 * the bootstrap scripts live in their own same-origin files instead of
   inline ``<script>`` blocks, so the policy does not have to be weakened
   with ``'unsafe-inline'``, a script hash or a per-request nonce. That
@@ -26,6 +26,31 @@ The consequence is that the Content-Security-Policy is NOT changed by
 this module: ``script-src 'self'`` stays exactly as strict as it is for
 the SPA, and the documentation page renders inside it.
 
+Why there is no ReDoc page
+--------------------------
+
+FastAPI's ``/redoc`` page cannot be served under this app's policy
+without either weakening the policy or patching a third-party bundle,
+so it is deliberately NOT exposed (issue #172). The ReDoc 3.x bundle
+that ``fastapi-offline`` ships has two properties that rule it out:
+
+* its search index is built in a Web Worker that is created from a
+  ``blob:`` URL, so the browser blocks it unless the policy says
+  ``worker-src 'self' blob:`` - a relaxation of the policy issue #98
+  put in place;
+* the bundle hard-codes ``https://cdn.redoc.ly/redoc/logo-mini.svg``
+  for its logo. The bundle has no ``logo-url`` option, so the request
+  cannot be configured away - it would either be blocked by
+  ``img-src 'self'`` (an error-level CSP violation on every page load)
+  or the vendor bundle would have to be patched.
+
+Issue #172 explicitly allows the rendered documentation not to be
+exposed ("or stop exposing the rendered docs at all ... and point
+developers at /openapi.json"). The Swagger UI page above covers the
+same ground - the route list, the operations, the request schemas and
+the ``AzureAD_PKCE_single_tenant`` security scheme - and the raw
+schema stays available at ``/openapi.json``.
+
 The pages are registered in the dev environment only - outside dev the
 API discovery surface stays hidden (issue #95).
 """
@@ -35,23 +60,23 @@ from pathlib import Path
 
 import fastapi_offline
 from fastapi import FastAPI, Request
-from fastapi.staticfiles import StaticFiles
-from starlette.responses import HTMLResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-# URL prefix under which the bundled Swagger UI / ReDoc files are served.
+# URL prefix under which the bundled Swagger UI files are served.
 # Same origin as the API, so `script-src 'self'` / `img-src 'self'`
 # allow them.
 DOCS_ASSETS_URL = "/docs-static"
 
-# The files the documentation pages need. `fastapi-offline` ships exactly
-# these four; the check below turns a broken installation into a clear
+# The files the documentation pages need, and the media type each one is
+# served with. `fastapi-offline` ships these three plus the ReDoc
+# bundle; the ReDoc bundle is deliberately not served (see the module
+# docstring). The check below turns a broken installation into a clear
 # error instead of a 404 on every asset request.
-_REQUIRED_ASSETS = (
-    "swagger-ui-bundle.js",
-    "swagger-ui.css",
-    "redoc.standalone.js",
-    "favicon.png",
-)
+_REQUIRED_ASSETS = {
+    "swagger-ui-bundle.js": "application/javascript",
+    "swagger-ui.css": "text/css",
+    "favicon.png": "image/png",
+}
 
 # Swagger UI's own parameters - the same set FastAPI uses for its own
 # /docs page (see fastapi.openapi.docs.swagger_ui_default_parameters).
@@ -68,7 +93,7 @@ _SWAGGER_UI_PARAMETERS = {
 
 
 def _assets_directory() -> Path:
-    """Return the directory holding the bundled Swagger UI / ReDoc files.
+    """Return the directory holding the bundled Swagger UI files.
 
     The files live in the installed ``fastapi-offline`` package, which
     ships them precisely so an app can serve them itself instead of
@@ -156,42 +181,6 @@ def swagger_ui_html(
 <script src="{swagger_js_url}"></script>
 <!-- `SwaggerUIBundle` is now available on the page -->
 <script src="{init_js_url}"></script>
-</body>
-</html>
-"""
-
-
-def redoc_html(*, title: str, openapi_url: str, redoc_js_url: str, favicon_url: str) -> str:
-    """Return the HTML of the self-hosted ReDoc page.
-
-    ReDoc's standalone bundle initialises the ``<redoc>`` element itself,
-    so - as in FastAPI's own /redoc page - there is no inline script here
-    either.
-    """
-    return f"""<!DOCTYPE html>
-<html>
-<head>
-<title>{title}</title>
-<!-- needed for adaptive design -->
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="shortcut icon" href="{favicon_url}">
-<!--
-ReDoc doesn't change outer page styles
--->
-<style>
-  body {{
-    margin: 0;
-    padding: 0;
-  }}
-</style>
-</head>
-<body>
-<noscript>
-    ReDoc requires Javascript to function. Please enable it to browse the documentation.
-</noscript>
-<redoc spec-url="{openapi_url}"></redoc>
-<script src="{redoc_js_url}"> </script>
 </body>
 </html>
 """
@@ -311,14 +300,16 @@ def register_api_docs(
     openapi_url: str,
     title: str,
     docs_url: str = "/docs",
-    redoc_url: str = "/redoc",
     assets_url: str = DOCS_ASSETS_URL,
 ) -> None:
     """Register the self-hosted documentation pages on ``app``.
 
-    Replaces FastAPI's built-in ``/docs`` and ``/redoc`` routes, which
-    depend on a CDN and on an inline script and therefore render blank
-    under this app's Content-Security-Policy (issue #172).
+    Replaces FastAPI's built-in ``/docs`` route, which depends on a CDN
+    and on an inline script and therefore renders blank under this app's
+    Content-Security-Policy (issue #172).
+
+    No ReDoc page is registered: the ReDoc bundle cannot be served under
+    this app's policy without weakening it (see the module docstring).
 
     The routes are registered without ``include_in_schema`` so the
     documentation pages do not show up in the OpenAPI schema - exactly
@@ -367,23 +358,24 @@ def register_api_docs(
             media_type="application/javascript",
         )
 
-    @app.get(redoc_url, include_in_schema=False)
-    async def redoc_docs(request: Request) -> HTMLResponse:
-        root = request.scope.get("root_path") or ""
-        return HTMLResponse(
-            redoc_html(
-                title=f"{title} - ReDoc",
-                openapi_url=f"{root}{openapi_url}",
-                redoc_js_url=f"{root}{assets_url}/redoc.standalone.js",
-                favicon_url=f"{root}{assets_url}/favicon.png",
-            )
+    @app.get(f"{assets_url}/{{asset_name}}", include_in_schema=False)
+    async def docs_asset(asset_name: str) -> Response:
+        """Serve one of the bundled documentation files.
+
+        Only the three files the Swagger UI page needs are served - the
+        allow list, not the whole directory of the ``fastapi-offline``
+        package. The ReDoc bundle is therefore not reachable either
+        (see the module docstring), and no other file of the package
+        can be reached through this route either.
+        """
+        media_type = _REQUIRED_ASSETS.get(asset_name)
+        if media_type is None:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return FileResponse(
+            assets_directory / asset_name,
+            media_type=media_type,
         )
 
-    # The bundled Swagger UI / ReDoc files. Mounted on the app's own
-    # origin so that `script-src 'self'` and `img-src 'self'` allow them
-    # without the policy having to name a third-party host.
-    app.mount(
-        assets_url,
-        StaticFiles(directory=str(assets_directory)),
-        name="docs-assets",
-    )
+    # The bundled Swagger UI files are served on the app's own origin so
+    # that `script-src 'self'` and `img-src 'self'` allow them without
+    # the policy having to name a third-party host.

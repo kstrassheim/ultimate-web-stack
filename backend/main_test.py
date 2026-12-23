@@ -1006,14 +1006,20 @@ class TestApiDocsSurface:
         assert "/docs" in registered_paths
         assert "/docs/oauth2-redirect" in registered_paths
         assert "/docs/swagger-ui-init.js" in registered_paths
-        assert "/redoc" in registered_paths
-        assert "/docs-static" in registered_paths
+        assert "/docs-static/{asset_name}" in registered_paths
+        # No ReDoc page (issue #172): the ReDoc bundle needs a `blob:`
+        # Web Worker and hard-codes a third-party logo, so it cannot be
+        # served under the app's CSP without weakening it.
+        assert "/redoc" not in registered_paths
 
     def test_docs_endpoints_accessible_in_dev(self):
-        """In dev, GET /docs, /redoc, /openapi.json all return 200."""
+        """In dev, GET /docs, /openapi.json and the bundled assets all
+        return 200."""
         assert client.get("/docs").status_code == 200
-        assert client.get("/redoc").status_code == 200
         assert client.get("/openapi.json").status_code == 200
+        assert client.get("/docs-static/swagger-ui-bundle.js").status_code == 200
+        assert client.get("/docs-static/swagger-ui.css").status_code == 200
+        assert client.get("/docs-static/favicon.png").status_code == 200
 
     def test_docs_page_is_served_without_a_cdn(self):
         """Issue #172: the built-in documentation page loads Swagger UI
@@ -1024,10 +1030,10 @@ class TestApiDocsSurface:
         html = client.get("/docs").text
         assert "cdn.jsdelivr.net" not in html
         assert "fastapi.tiangolo.com" not in html
-        # The same for ReDoc.
-        redoc = client.get("/redoc").text
-        assert "cdn.jsdelivr.net" not in redoc
-        assert "fastapi.tiangolo.com" not in redoc
+        # The ReDoc bundle is not served either - it hard-codes the
+        # third-party logo URL, so it must not be reachable (issue #172).
+        redoc_bundle = client.get("/docs-static/redoc.standalone.js")
+        assert redoc_bundle.status_code == 404
 
     def test_docs_endpoints_disabled_in_non_dev(self, monkeypatch):
         """In non-dev, /docs, /redoc, /openapi.json are not registered (issue #95).
@@ -1073,10 +1079,10 @@ class TestApiDocsSurface:
             assert "/redoc" not in registered_paths
             assert "/openapi.json" not in registered_paths
             assert "/docs/oauth2-redirect" not in registered_paths
-            # The bundled Swagger UI / ReDoc assets are dev-only as well
+            # The bundled Swagger UI assets are dev-only as well
             # (issue #172) - they are the documentation UI and nothing
             # else uses them.
-            assert "/docs-static" not in registered_paths
+            assert not [p for p in registered_paths if p.startswith("/docs-static")]
 
             # Mock FileResponse so the SPA fallback doesn't crash on the
             # missing dist/ directory; then verify the schema isn't served.

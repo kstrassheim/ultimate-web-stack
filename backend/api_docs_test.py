@@ -7,14 +7,17 @@ script. The app's CSP (issue #98) allows ``script-src 'self'`` and
 nothing else, so the browser blocked every one of those assets and
 ``/docs`` rendered as a blank white page.
 
-The fix serves the same pages from the app itself: the UI bundles are
-mounted from the app's own origin and every script is an external file,
+The fix serves the documentation from the app itself: the UI bundle is
+served from the app's own origin and every script is an external file,
 so the policy does not have to be weakened. These tests pin that:
 
 * no page contains an inline ``<script>`` (it would be blocked);
 * no page references a third-party origin (it would be blocked);
 * every script the pages load is served by the app itself;
-* the CSP on the documentation responses is still the strict one.
+* the CSP on the documentation responses is still the strict one;
+* no ReDoc page and no ReDoc bundle are exposed - the ReDoc bundle
+  needs a ``blob:`` Web Worker and hard-codes a third-party logo, so it
+  cannot be served under this policy without weakening it.
 """
 
 from html.parser import HTMLParser
@@ -28,9 +31,15 @@ from api_docs import register_api_docs
 from main import SecurityHeadersMiddleware
 
 # The origins FastAPI's built-in documentation pages pull their assets
-# from. The CSP of issue #98 blocks both of them - that is what blanked
-# the page (issue #172).
-THIRD_PARTY_ORIGINS = ("cdn.jsdelivr.net", "fastapi.tiangolo.com")
+# from. The CSP of issue #98 blocks all of them - that is what blanked
+# the page (issue #172). `cdn.redoc.ly` is the logo the ReDoc bundle
+# hard-codes: the ReDoc page is not exposed at all, so nothing may
+# reference it either.
+THIRD_PARTY_ORIGINS = (
+    "cdn.jsdelivr.net",
+    "fastapi.tiangolo.com",
+    "cdn.redoc.ly",
+)
 
 
 class _ScriptTagParser(HTMLParser):
@@ -134,10 +143,18 @@ class TestApiDocsPages:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/html")
 
-    def test_redoc_page_is_served(self, docs_client):
+    def test_redoc_page_is_not_exposed(self, docs_client):
+        """There is no ReDoc page (issue #172).
+
+        The ReDoc bundle builds its search index in a ``blob:`` Web
+        Worker and hard-codes a third-party logo, so serving it under
+        this app's CSP would need either a weaker policy or a patched
+        vendor bundle. The issue allows the rendered documentation not
+        to be exposed - the Swagger UI page and ``/openapi.json`` cover
+        the same ground.
+        """
         response = docs_client.get("/redoc")
-        assert response.status_code == 200
-        assert response.headers["content-type"].startswith("text/html")
+        assert response.status_code == 404
 
     def test_oauth2_redirect_page_is_served(self, docs_client):
         """Swagger UI needs the redirect page for the authorization-code
@@ -146,7 +163,7 @@ class TestApiDocsPages:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/html")
 
-    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/docs/oauth2-redirect"])
+    @pytest.mark.parametrize("path", ["/docs", "/docs/oauth2-redirect"])
     def test_pages_contain_no_inline_script(self, docs_client, path):
         """An inline <script> is blocked by `script-src 'self'` (issue #98)
         - it is what blanked the page in the first place (issue #172)."""
@@ -157,7 +174,7 @@ class TestApiDocsPages:
             f"`script-src 'self'` only, so it would be blocked. Found: {inline}"
         )
 
-    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/docs/oauth2-redirect"])
+    @pytest.mark.parametrize("path", ["/docs", "/docs/oauth2-redirect"])
     def test_pages_reference_no_third_party_origin(self, docs_client, path):
         """A third-party asset is blocked by the CSP as well - the CDN
         assets are exactly what the built-in pages used (issue #172)."""
@@ -168,7 +185,7 @@ class TestApiDocsPages:
                 "that origin, so the asset would be blocked."
             )
 
-    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/docs/oauth2-redirect"])
+    @pytest.mark.parametrize("path", ["/docs", "/docs/oauth2-redirect"])
     def test_pages_only_load_same_origin_scripts(self, docs_client, path):
         """Every script the page loads must come from the app itself, so
         `script-src 'self'` allows it."""
@@ -187,10 +204,11 @@ class TestApiDocsPages:
         assert "/docs-static/swagger-ui.css" in html
         assert "/docs-static/favicon.png" in html
 
-    def test_redoc_page_loads_the_local_redoc_bundle(self, docs_client):
-        html = docs_client.get("/redoc").text
-        assert "/docs-static/redoc.standalone.js" in _script_sources(html)
-        assert "/docs-static/favicon.png" in html
+    def test_redoc_bundle_is_not_served(self, docs_client):
+        """The ReDoc bundle is not reachable either - it would carry the
+        third-party logo URL into the app (issue #172)."""
+        response = docs_client.get("/docs-static/redoc.standalone.js")
+        assert response.status_code == 404
 
     def test_swagger_ui_bootstrap_is_an_external_file(self, docs_client):
         """The bootstrap that initialises Swagger UI lives in its own
@@ -220,19 +238,25 @@ class TestApiDocsPages:
         [
             ("swagger-ui-bundle.js", "javascript"),
             ("swagger-ui.css", "text/css"),
-            ("redoc.standalone.js", "javascript"),
             ("favicon.png", "image/png"),
         ],
     )
     def test_bundled_assets_are_served_from_the_app(
         self, docs_client, name, content_type
     ):
-        """The Swagger UI / ReDoc files are served by the app itself, so
-        the CSP does not have to name a CDN."""
+        """The Swagger UI files are served by the app itself, so the CSP
+        does not have to name a CDN."""
         response = docs_client.get(f"/docs-static/{name}")
         assert response.status_code == 200
         assert content_type in response.headers["content-type"]
         assert response.content
+
+    def test_only_the_needed_assets_are_served(self, docs_client):
+        """The asset route serves an allow list, not the whole directory
+        of the ``fastapi-offline`` package - so no other bundled file
+        (the ReDoc bundle among them) can be reached."""
+        response = docs_client.get("/docs-static/anything-else.js")
+        assert response.status_code == 404
 
     def test_docs_pages_stay_out_of_the_openapi_schema(self, docs_client):
         """The documentation routes are not part of the API surface."""
@@ -303,6 +327,19 @@ class TestApiDocsUnderTheStrictCsp:
         ]
         assert _csp_sources(csp, "script-src") == ["'self'"]
 
+    def test_the_policy_was_not_relaxed_for_the_documentation(self, docs_client):
+        """The pages are served under the unchanged policy of issue #98.
+
+        In particular there is no ``worker-src`` directive: a
+        ``worker-src 'self' blob:`` would allow blob workers, which is
+        what the ReDoc bundle needs and what the issue explicitly does
+        not want (a relaxed policy instead of a stricter one).
+        """
+        csp = docs_client.get("/docs").headers["content-security-policy"]
+        assert "worker-src" not in csp
+        assert "blob:" not in csp
+        assert "unsafe-inline" not in _csp_sources(csp, "script-src")
+
 
 class TestApiDocsHelpers:
     """Unit-level coverage of the page builders."""
@@ -329,17 +366,6 @@ class TestApiDocsHelpers:
         assert '\\";alert(1)' in script or '\\u0022' in script
         # The injected value must stay inside a single string literal.
         assert script.count('"url": "') == 1
-
-    def test_redoc_html_points_at_the_schema(self):
-        html = api_docs.redoc_html(
-            title="Test API - ReDoc",
-            openapi_url="/openapi.json",
-            redoc_js_url="/docs-static/redoc.standalone.js",
-            favicon_url="/docs-static/favicon.png",
-        )
-        assert '<redoc spec-url="/openapi.json"></redoc>' in html
-        assert 'src="/docs-static/redoc.standalone.js"' in html
-        assert not _inline_script_bodies(html)
 
     def test_swagger_ui_html_has_no_inline_script(self):
         html = api_docs.swagger_ui_html(
